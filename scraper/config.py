@@ -39,6 +39,8 @@ class Config:
     max_retries: int
     user_agent: str
     max_consecutive_blocks: int
+    skip_featured: bool = True
+    max_empty_pages: int = 3
     quality: dict = field(default_factory=dict)
     data_dir: Path = PROJECT_ROOT / "data"
     log_dir: Path = PROJECT_ROOT / "logs"
@@ -88,6 +90,8 @@ def load_config(path: str | Path = PROJECT_ROOT / "config.yaml") -> Config:
         max_retries=int(http.get("max_retries", 3)),
         user_agent=http["user_agent"],
         max_consecutive_blocks=int(http.get("max_consecutive_blocks", 3)),
+        skip_featured=bool(raw.get("skip_featured", True)),
+        max_empty_pages=int(raw.get("max_empty_pages", 3)),
         quality=raw.get("quality", {}),
         data_dir=_resolve(paths.get("data_dir", "data")),
         log_dir=_resolve(paths.get("log_dir", "logs")),

@@ -41,6 +41,19 @@ max_listings_per_model: 300
 # ~25 new ads per page, so 20 pages is plenty for a 300-ad cap.
 max_pages_per_search: 20
 
+# Skip featured (paid) ads during discovery?
+# Every results page starts with ~12 featured ads, so without this the sample
+# would be dominated by paid ads, far above their real market share.
+#   true  -> only regular ads count toward the cap (decided in Phase 1)
+#   false -> keep featured ads too (use the is_featured column to filter later)
+# Side effect: "Managed by PakWheels" ads are always featured, so with `true`
+# they are excluded as well.
+skip_featured: true
+
+# Stop walking a search after this many pages in a row add no new listings
+# (e.g. dealer pages are ~85% featured, so they can run dry quickly).
+max_empty_pages: 3
+
 # How to divide the per-model cap between private sellers and dealers:
 #   proportional -> split by the real private/dealer counts PakWheels shows
 #                   (avoids over-sampling dealers; see docs/recon_report.md)

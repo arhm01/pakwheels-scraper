@@ -83,10 +83,32 @@ PAGES = {
 
 @pytest.fixture
 def cfg(tmp_path):
-    # Same config as production, but everything written to a temp folder and
-    # an "equal" split so a cap of 2 gives one private + one dealer ad.
+    # Same config as production, but everything written to a temp folder, an
+    # "equal" split so a cap of 2 gives one private + one dealer ad, and
+    # featured ads allowed (most of our fixture ads happen to be featured).
     return replace(load_config(), data_dir=tmp_path / "data", log_dir=tmp_path / "logs",
-                   report_dir=tmp_path / "reports", seller_split="equal")
+                   report_dir=tmp_path / "reports", seller_split="equal", skip_featured=False)
+
+
+def test_skip_featured_picks_first_regular_ad(cfg):
+    cfg = replace(cfg, skip_featured=True)
+    pages = {**PAGES, f"{BASE}/used-cars/toyota-corolla-2006-for-sale-in-jhelum-12228659": "ad_nonfeatured_corolla_12228659"}
+    state = run_fetch(cfg, FakeClient(pages))
+    queued = [r["url"] for r in state.rows("20261108T100000Z", kind="listing", status=None)]
+    # The first 12 cards on the page are featured; the first regular one is 12228659.
+    # The dealer page is 100% featured, so no dealer ad is queued.
+    assert queued == [f"{BASE}/used-cars/toyota-corolla-2006-for-sale-in-jhelum-12228659"]
+
+
+def test_search_stops_after_empty_pages(cfg):
+    cfg = replace(cfg, skip_featured=True, max_empty_pages=3)
+    dealer = f"{BASE}/used-cars/search/-/mk_toyota/md_corolla/seller_2/"
+    # Every dealer page is all-featured -> each page adds nothing.
+    pages = {**PAGES, **{f"{dealer}?page={n}": "search_corolla_dealers_p1" for n in range(2, 10)}}
+    client = FakeClient(pages)
+    run_fetch(cfg, client)
+    dealer_requests = [u for u in client.urls_requested if "/seller_2/" in u]
+    assert len(dealer_requests) <= 3       # gave up instead of walking 20 pages
 
 
 def run_fetch(cfg, client, snapshot="20261108T100000Z"):
