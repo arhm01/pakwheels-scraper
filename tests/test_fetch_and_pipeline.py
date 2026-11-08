@@ -236,7 +236,7 @@ def test_adaptive_throttle(cfg, monkeypatch):
 def test_quality_flags():
     df = pd.DataFrame({
         "snapshot_id": ["s"] * 4, "make": ["Suzuki"] * 4, "model": ["Mehran"] * 4,
-        "model_year": pd.array([2015, 2015, 2031, 2010], dtype="Int64"),
+        "model_year": pd.array([2015, 2015, 2031, None], dtype="Int64"),
         "mileage_km": pd.array([80_000, 80_000, 50, None], dtype="Int64"),
         "price_pkr": pd.array([900_000, 900_000, 100_000, 1_000_000], dtype="Int64"),
         "city": ["Lahore"] * 4,
@@ -246,4 +246,6 @@ def test_quality_flags():
     flags = add_quality_flags(df, {})["quality_flags"].tolist()
     assert flags[0] == flags[1] == "possible_repost"
     assert set(flags[2].split(";")) == {"price_below_min", "mileage_below_min", "year_in_future"}
-    assert flags[3] == "no_jsonld"          # missing mileage alone is not flagged
+    # No JSON-LD alone is fine (HTML fallback); a missing core field is flagged,
+    # and missing mileage alone is not.
+    assert flags[3] == "missing_core_fields"

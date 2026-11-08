@@ -5,6 +5,12 @@ Source priority for each field (decided in Phase 0 recon):
   2. data-* attributes            - e.g. variant, "managed by PakWheels" flag
   3. visible HTML                 - spec table, features, location line
 
+Fallback (found in the Phase 2 run): "Call for price" ads have NO Product
+JSON-LD at all (PakWheels emits an empty {} where it would be). For those,
+make/model come from data-item-category2/3 and year/mileage/fuel/transmission
+from the spec strip under the title. `jsonld_found` still records honestly
+whether the structured block existed.
+
 This module only *extracts and lightly cleans*. Things that need run-level
 context (scraped_at, seller type from the search page, quality thresholds)
 are combined later in scraper/pipeline.py.
@@ -106,6 +112,28 @@ def _attr(soup: BeautifulSoup, attr: str) -> str | None:
     return clean_whitespace(el[attr]) if el else None
 
 
+def _spec_strip(soup: BeautifulSoup) -> dict[str, str]:
+    """The 4-cell strip under the title: "2017 | 80,000 km | Petrol | Automatic".
+
+    Cells are classified by their SHAPE, not position, so a missing cell
+    can't shift every value into the wrong field.
+    """
+    out: dict[str, str] = {}
+    for td in soup.select("table.table-engine-detail td"):
+        text = clean_whitespace(td.get_text(" "))
+        if not text:
+            continue
+        if re.fullmatch(r"(19|20)\d\d", text):
+            out["year"] = text
+        elif text.lower().endswith("km"):
+            out["mileage"] = text
+        elif text.lower() in {"automatic", "manual"}:
+            out["transmission"] = text
+        else:
+            out.setdefault("fuel", text)
+    return out
+
+
 def _description(soup: BeautifulSoup) -> str | None:
     """Seller's Comments: the <div> right after <h2 id="scroll_seller_comments">."""
     heading = soup.select_one("#scroll_seller_comments")
@@ -135,6 +163,7 @@ def _image_count(soup: BeautifulSoup) -> int | None:
 def parse_listing_page(html: str | bytes, listing_id: str | None = None) -> dict:
     soup = BeautifulSoup(html, "lxml")
     specs = _spec_table(soup)
+    strip = _spec_strip(soup)
 
     # Work out the listing id if the caller didn't give one.
     if listing_id is None:
@@ -166,10 +195,17 @@ def parse_listing_page(html: str | bytes, listing_id: str | None = None) -> dict
     score_el = inspection.select_one(".carsure-detail-header .right") if inspection else None
 
     managed_attr = _attr(soup, "data-managed-by-pakwheels")
-    closed = soup.select_one(".closed-ad-banner") is not None
+    # Two ways an expired ad shows up: the old ad URL with a banner, or a
+    # redirect to a stub page whose #error_div says "no longer active"
+    # (seen when an ad expired between discovery and download).
+    error_div = soup.select_one("#error_div")
+    closed = (soup.select_one(".closed-ad-banner") is not None
+              or (error_div is not None and "no longer active" in error_div.get_text().lower()))
     sold_out = "soldout" in str(offer.get("availability", "")).lower()
 
-    mileage_raw = ld.get("mileageFromOdometer")
+    mileage_raw = ld.get("mileageFromOdometer") or strip.get("mileage")
+    year_raw = str(ld.get("modelDate") or strip.get("year") or "")
+    category = _attr(soup, "data-item-category")       # "used_car" on every used ad
     engine_raw = specs.get("engine capacity") or engine_ld
     price_raw = clean_whitespace(price_el.get_text(" ")) if price_el else None
     json_price = offer.get("price")
@@ -181,21 +217,21 @@ def parse_listing_page(html: str | bytes, listing_id: str | None = None) -> dict
         "url": offer.get("url") or (soup.find("meta", property="og:url") or {}).get("content"),
         "jsonld_found": bool(ld),
         "title": clean_whitespace(title_el.get_text(" ")) if title_el else None,
-        "make": clean_whitespace(brand),
-        "model": clean_whitespace(ld.get("model")),
+        "make": clean_whitespace(brand) or _attr(soup, "data-item-category2"),
+        "model": clean_whitespace(ld.get("model")) or _attr(soup, "data-item-category3"),
         "variant": _attr(soup, "data-item-category4"),
-        "model_year": int(ld["modelDate"]) if str(ld.get("modelDate", "")).isdigit() else None,
+        "model_year": int(year_raw) if year_raw.isdigit() else None,
         "mileage_raw": mileage_raw,
         "mileage_km": parse_mileage_km(mileage_raw),
         "engine_raw": engine_raw,
         "engine_capacity_cc": parse_engine_cc(engine_raw),
-        "fuel_type": none_if_na(ld.get("fuelType")),
-        "transmission": none_if_na(ld.get("vehicleTransmission")),
+        "fuel_type": none_if_na(ld.get("fuelType") or strip.get("fuel")),
+        "transmission": none_if_na(ld.get("vehicleTransmission") or strip.get("transmission")),
         "body_type": none_if_na(ld.get("bodyType") or specs.get("body type")),
         "color": none_if_na(ld.get("color") or specs.get("color")),
         "assembly": none_if_na(specs.get("assembly")),
         "registered_city": normalize_registered_city(specs.get("registered in")),
-        "condition": none_if_na(ld.get("itemCondition")),
+        "condition": none_if_na(ld.get("itemCondition")) or ("used" if category == "used_car" else None),
         "features": json.dumps(features, ensure_ascii=False) if features else None,
         "feature_count": len(features),
         "city": _attr(soup, "data-city"),

@@ -91,3 +91,22 @@ def test_expired_ad(fixture_html):
     assert r["body_type"] is None                 # shown as "N/A"
     assert r["variant"] is None                   # empty attribute -> missing
     assert r["price_json"] == 260_000
+
+
+def test_call_for_price_ad_falls_back_to_html(fixture_html):
+    """"Call for price" ads have no Product JSON-LD; core fields come from the HTML."""
+    r = parse_listing_page(fixture_html("ad_callforprice_corolla_12217916"), "12217916")
+    assert r["jsonld_found"] is False
+    assert (r["make"], r["model"], r["variant"]) == ("Toyota", "Corolla", "Altis Automatic 1.6")
+    assert r["model_year"] == 2017 and r["mileage_km"] == 80_000
+    assert (r["fuel_type"], r["transmission"], r["condition"]) == ("Petrol", "Automatic", "used")
+    assert r["engine_capacity_cc"] == 1600
+    assert r["price_raw"] == "Call for price" and r["price_from_text"] is None
+    assert r["is_active"] is True
+
+
+def test_expired_ad_redirect_stub_is_inactive(fixture_html):
+    """An ad that expired mid-run redirects to a stub saying 'no longer active'."""
+    r = parse_listing_page(fixture_html("ad_expired_redirect_sorento_12111135"), "12111135")
+    assert r["is_active"] is False
+    assert r["make"] is None and r["price_from_text"] is None     # nothing guessed

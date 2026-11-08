@@ -34,7 +34,9 @@ def add_quality_flags(df: pd.DataFrame, q: dict) -> pd.DataFrame:
     flags["year_in_future"] = year > scrape_year + 1
     complete = df[REPOST_KEY].notna().all(axis=1)
     flags["possible_repost"] = complete & df.duplicated(subset=REPOST_KEY, keep=False)
-    flags["no_jsonld"] = ~df["jsonld_found"].fillna(False).astype(bool)
+    # A listing with no JSON-LD is fine if the HTML fallback filled the core
+    # fields (true for "Call for price" ads). Flag only when it didn't.
+    flags["missing_core_fields"] = df[["make", "model", "model_year"]].isna().any(axis=1)
 
     # Comparisons with missing values give <NA>; treat those as "not flagged".
     flags = flags.fillna(False).astype(bool)
