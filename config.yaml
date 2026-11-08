@@ -95,13 +95,15 @@ seller_split: proportional
 
 # Random pause between ANY two requests, in seconds. A random range looks less
 # robotic than a fixed interval and spreads load.
-# 1.5-3 s (avg ~2.25 s, one request at a time) is still light for a site this
-# size and robots.txt sets no crawl delay. The client also slows itself down
-# automatically if the site shows strain (429 / 5xx / timeouts), see fetch.py.
-# Was 3-6 s in Phase 1; lowered so a 30 x 300 run takes ~4.5 h instead of ~10 h.
+# 1-2 s (avg ~1.5 s, one request at a time) stays at or under ~1 request per
+# second, the usual ceiling for a polite scraper; robots.txt sets no crawl
+# delay. The client also slows itself down automatically if the site shows
+# strain (429 / 5xx / timeouts), see fetch.py. config.py refuses min < 1 s.
+# History: 3-6 s in Phase 1 -> 1.5-3 s -> 1-2 s, to make the 30 x 300 run
+# take ~3.5 h in total instead of ~10 h.
 delay_seconds:
-  min: 1.5
-  max: 3
+  min: 1
+  max: 2
 
 http:
   timeout_seconds: 30
