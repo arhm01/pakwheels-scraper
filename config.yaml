@@ -81,6 +81,19 @@ only_new_ads: true
 # starts a new one, so one snapshot never mixes data from different weeks.
 resume_within_hours: 48
 
+# Delete raw pages once their data is safely stored? Raw ad + results pages are
+# ~350 MB per run; the parsed data for the same run is ~1.5 MB.
+# After a run whose health check passes, `run` deletes the raw ad and results
+# pages of every finished snapshot EXCEPT the newest `keep_raw_snapshots`
+# (only after checking its parsed data is stored). Pricelist pages are tiny and
+# always kept. Manual: `python -m scraper clean-raw --dry-run`.
+#   1 -> keep last week's pages, so a parser bug spotted within a week can
+#        still be fixed by re-parsing (recommended)
+#   0 -> delete right after each successful run (smallest disk use)
+# Trade-off: once a snapshot's pages are deleted, parser fixes and new fields
+# can no longer be applied to it; its stored data is kept as it is.
+keep_raw_snapshots: 1
+
 # Skip featured (paid) ads during discovery?
 # Every results page starts with ~12 featured ads, so without this the sample
 # would be dominated by paid ads, far above their real market share.

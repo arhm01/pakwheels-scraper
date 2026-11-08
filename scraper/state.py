@@ -91,6 +91,7 @@ class StateDB:
         except Exception:
             self.conn.execute("ROLLBACK")
             raise
+        self.conn.execute("VACUUM")      # give back the space the old copy used
 
     def close(self) -> None:
         self.conn.close()

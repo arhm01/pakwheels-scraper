@@ -16,6 +16,7 @@ import gzip
 import hashlib
 import json
 import logging
+import shutil
 from collections import defaultdict
 from datetime import datetime
 from pathlib import Path
@@ -213,8 +214,19 @@ def _snapshot_frames(cfg: Config, state: StateDB, snapshot_id: str,
     listings_file = cache_dir / f"{snapshot_id}.listings.parquet"
     cards_file = cache_dir / f"{snapshot_id}.cards.parquet"
     key = _cache_key(state, snapshot_id)
+    stored = json.loads(key_file.read_text()) if key_file.exists() else {}
+    if stored.get("raw_deleted"):
+        # The raw pages are gone, so the stored parse IS the data now. It is
+        # used even if the parser code changed (it can't be re-parsed).
+        if not (listings_file.exists() and cards_file.exists()):
+            raise RuntimeError(f"snapshot {snapshot_id}: raw pages were deleted and its stored data "
+                               f"is missing from {cache_dir}")
+        if stored.get("code") != key["code"] or not use_cache:
+            log.info("snapshot %s: raw pages deleted, using its stored data as parsed on %s",
+                     snapshot_id, stored.get("raw_deleted_at", "?"))
+        return pd.read_parquet(listings_file), pd.read_parquet(cards_file)
     if use_cache and key_file.exists() and listings_file.exists() and cards_file.exists():
-        if json.loads(key_file.read_text()) == key:
+        if stored == key:
             listings = pd.read_parquet(listings_file)
             log.info("snapshot %s: %d listings from cache", snapshot_id, len(listings))
             return listings, pd.read_parquet(cards_file)
@@ -237,10 +249,11 @@ def build_dataset(cfg: Config, state: StateDB, snapshot_ids: list[str] | None = 
                   use_cache: bool = True) -> pd.DataFrame:
     """listings.parquet: one row per downloaded ad page, across snapshots."""
     snapshot_ids = snapshot_ids or state.snapshot_ids()
-    frames = [_snapshot_frames(cfg, state, sid, use_cache)[0] for sid in snapshot_ids]
+    base_cols = [c for c in COLUMNS if c not in DERIVED_COLUMNS]
+    # reindex: snapshots stored by an older version may lack newer columns (-> missing)
+    frames = [_snapshot_frames(cfg, state, sid, use_cache)[0].reindex(columns=base_cols) for sid in snapshot_ids]
     frames = [f for f in frames if len(f)]
-    df = (pd.concat(frames, ignore_index=True) if frames
-          else pd.DataFrame(columns=[c for c in COLUMNS if c not in DERIVED_COLUMNS]))
+    df = pd.concat(frames, ignore_index=True) if frames else pd.DataFrame(columns=base_cols)
     df = _apply_types(df)
 
     # Deduplicate on (source, snapshot_id, listing_id). By construction each
@@ -256,6 +269,48 @@ def build_dataset(cfg: Config, state: StateDB, snapshot_ids: list[str] | None = 
     df = df[COLUMNS].reset_index(drop=True)
     _log_missing(df)
     return df
+
+
+def delete_raw_pages(cfg: Config, state: StateDB, keep: int, dry_run: bool = False) -> dict[str, int]:
+    """Delete the raw ad + results pages of finished snapshots, except the
+    newest `keep` finished ones. Returns {snapshot_id: bytes freed}.
+
+    Safety, in this order, per snapshot:
+      1. only finished snapshots (an unfinished one may still be resumed)
+      2. its parsed data must be stored and current: if the cache is missing or
+         stale it is (re)built first, and its row count must match the
+         downloaded ad pages
+      3. the cache is marked raw_deleted BEFORE anything is deleted, so a crash
+         halfway still leaves a usable snapshot
+    Pricelist pages are kept (tiny, and new_prices is rebuilt from them).
+    """
+    finished = [sid for sid in state.snapshot_ids()
+                if (info := state.snapshot_info(sid)) is not None and info["finished_at"] is not None]
+    candidates = finished[:-keep] if keep else finished
+    freed: dict[str, int] = {}
+    for sid in candidates:
+        dirs = [d for d in (cfg.raw_dir / sid / "listings", cfg.raw_dir / sid / "search") if d.exists()]
+        if not dirs:
+            continue                                   # already cleaned
+        size = sum(f.stat().st_size for d in dirs for f in d.rglob("*") if f.is_file())
+        if dry_run:
+            freed[sid] = size
+            continue
+        listings, _ = _snapshot_frames(cfg, state, sid, use_cache=True)     # builds the cache if needed
+        expected = len(state.rows(sid, kind="listing"))
+        if len(listings) != expected:
+            log.error("snapshot %s: stored data has %d rows but %d ad pages were downloaded; "
+                      "NOT deleting its raw pages", sid, len(listings), expected)
+            continue
+        key_file = cfg.processed_dir / "cache" / f"{sid}.json"
+        key = json.loads(key_file.read_text())
+        key.update(raw_deleted=True, raw_deleted_at=datetime.now().astimezone().isoformat(timespec="seconds"))
+        key_file.write_text(json.dumps(key))
+        for d in dirs:
+            shutil.rmtree(d)
+        freed[sid] = size
+        log.info("snapshot %s: deleted raw pages (%.0f MB); its data stays in the cache", sid, size / 1e6)
+    return freed
 
 
 PRICE_HISTORY_COLUMNS = ["source", "listing_id", "snapshot_id", "observed_at", "observed_via",

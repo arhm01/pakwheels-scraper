@@ -243,6 +243,9 @@ class Fetcher:
         self.state.add_url(self.snapshot_id, url, kind, meta)
         row = self.state.get(self.snapshot_id, url)
         if row["status"] == "done":
+            if not (self.cfg.data_dir / row["file_path"]).exists():
+                raise RuntimeError(f"snapshot {self.snapshot_id}: its raw pages were deleted "
+                                   "(keep_raw_snapshots), so it can't be resumed. Start a new snapshot.")
             self.stats[f"{kind}_from_disk"] += 1
             return self._read(row["file_path"])
 

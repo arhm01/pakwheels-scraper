@@ -138,3 +138,75 @@ def test_launchd_job_definition(cfg):
     assert plist["ProgramArguments"][:2] == ["/usr/bin/caffeinate", "-i"]     # Mac stays awake
     assert plist["ProgramArguments"][-3:] == ["-m", "scraper", "run"]
     assert plist["RunAtLoad"] is False                    # installing must not start a 3-hour run
+
+
+# ------------------------------------------------------- raw page cleanup ----
+
+def two_weeks(cfg):
+    cfg = replace(cfg, skip_featured=False, seller_split="equal", only_new_ads=False)
+    state = fetch(cfg, WEEK1)
+    fetch(cfg, WEEK2)
+    return cfg, state
+
+
+def raw_exists(cfg, snapshot, sub):
+    return (cfg.raw_dir / snapshot / sub).exists()
+
+
+def test_clean_raw_keeps_newest_and_the_data(cfg, monkeypatch):
+    from scraper.pipeline import delete_raw_pages
+    cfg, state = two_weeks(cfg)
+    before = build_dataset(cfg, state)
+
+    assert delete_raw_pages(cfg, state, keep=1, dry_run=True)          # dry run: report only
+    assert raw_exists(cfg, WEEK1, "listings")
+
+    freed = delete_raw_pages(cfg, state, keep=1)
+    assert list(freed) == [WEEK1] and freed[WEEK1] > 0
+    assert not raw_exists(cfg, WEEK1, "listings") and not raw_exists(cfg, WEEK1, "search")
+    assert raw_exists(cfg, WEEK1, "pricelist")                        # tiny, always kept
+    assert raw_exists(cfg, WEEK2, "listings")                         # newest kept
+
+    # The data is still all there, even after the parser code "changes":
+    # week 1 comes from its stored data, week 2 is re-parsed from raw pages.
+    monkeypatch.setattr("scraper.pipeline._code_version", lambda: "parser-changed")
+    pd.testing.assert_frame_equal(build_dataset(cfg, state), before)
+
+
+def test_clean_raw_keep_zero_and_unfinished(cfg):
+    from scraper.pipeline import delete_raw_pages
+    cfg, state = two_weeks(cfg)
+    state.conn.execute("UPDATE snapshots SET finished_at = NULL WHERE snapshot_id = ?", (WEEK2,))
+    state.conn.commit()
+    assert list(delete_raw_pages(cfg, state, keep=0)) == [WEEK1]       # unfinished WEEK2 never deleted
+    assert raw_exists(cfg, WEEK2, "listings")
+
+
+def test_cleaned_snapshot_cannot_be_resumed(cfg):
+    from scraper.pipeline import delete_raw_pages
+    cfg, state = two_weeks(cfg)
+    delete_raw_pages(cfg, state, keep=1)
+    with pytest.raises(RuntimeError, match="raw pages were deleted"):
+        Fetcher(cfg, WEEK1, state, client=FakeClient(PAGES)).run([COROLLA], cap=2)
+
+
+def test_run_keeps_raw_pages_when_health_check_fails(cfg, monkeypatch):
+    cfg = replace(cfg, skip_featured=False, seller_split="equal", keep_raw_snapshots=0)
+    monkeypatch.setattr("scraper.fetch.PoliteClient", lambda c: FakeClient(PAGES))
+    monkeypatch.setattr("scraper.runner.notify", lambda *a: None)
+    monkeypatch.setattr("scraper.runner.health_check", lambda *a: ["parser looks broken"])
+    state = StateDB(cfg.state_db)
+    assert run_weekly(cfg, state) == 2
+    sid = state.snapshot_ids()[0]
+    assert raw_exists(cfg, sid, "listings")                            # nothing deleted
+
+
+def test_run_deletes_raw_pages_when_healthy(cfg, monkeypatch):
+    cfg = replace(cfg, skip_featured=False, seller_split="equal", keep_raw_snapshots=0)
+    monkeypatch.setattr("scraper.fetch.PoliteClient", lambda c: FakeClient(PAGES))
+    monkeypatch.setattr("scraper.runner.notify", lambda *a: None)
+    state = StateDB(cfg.state_db)
+    assert run_weekly(cfg, state) == 0
+    sid = state.snapshot_ids()[0]
+    assert not raw_exists(cfg, sid, "listings")
+    assert len(build_dataset(cfg, state)) == 2                         # data survives

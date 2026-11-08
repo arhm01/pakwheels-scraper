@@ -190,6 +190,7 @@ after its first parse, so re-runs take seconds; `--no-cache` forces a full re-pa
 |---|---|
 | `python -m scraper run` | The whole weekly job in one command (see [Keeping the data up to date](#keeping-the-data-up-to-date)) |
 | `python -m scraper schedule install` | Run it automatically every week (macOS) |
+| `python -m scraper clean-raw --dry-run` | How much disk deleting old raw pages would free (leave out `--dry-run` to delete) |
 | `python -m scraper status` | Progress of every snapshot (how many pages are done, pending or failed) |
 | `python -m scraper prune --snapshot-id ID --dry-run` | After **removing** a model from `config.yaml` mid-snapshot: shows (or, without `--dry-run`, deletes) its *not-yet-downloaded* queue entries. Downloaded pages are never deleted. |
 | `python -m scraper --help` | All options |
@@ -242,6 +243,7 @@ caffeinate -i .venv/bin/python -m scraper run
 2. Fetch, then parse, then write price history and new prices, then the quality report.
 3. Run a **health check** and post a macOS notification with the result. The result is also saved to
    `logs/last_run.json`.
+4. If the health check passed, **delete old raw pages** whose data is safely stored (see below).
 
 It never runs twice at once (lock file). Exit codes: 0 = ok, 1 = didn't finish (it resumes next time),
 2 = finished with warnings.
@@ -282,15 +284,45 @@ Each snapshot is parsed once and cached in `data/processed/cache/`. After the fi
 1 second per snapshot instead of 4–5 minutes. The cache rebuilds itself when the parsing code changes or the
 snapshot gains pages. `parse --no-cache` forces a full re-parse.
 
+### Disk space: old raw pages are deleted automatically
+
+A run's raw ad and results pages take about **350 MB**. The parsed data for the same run takes about
+**1.5 MB**, stored in `data/processed/cache/`. So after each run whose health check passes, `run` deletes
+the raw pages of older snapshots and keeps their parsed data. `keep_raw_snapshots` in `config.yaml` sets how
+many of the newest snapshots keep their pages:
+
+| `keep_raw_snapshots` | Disk use | You can still fix a parser bug for… |
+|---|---|---|
+| `1` (default) | ~350 MB (up to ~700 MB during a run) | the newest week |
+| `0` | only what's needed during a run | nothing: pages are deleted right after each run |
+
+Safety rules:
+- Only **finished** snapshots are cleaned; an unfinished one may still be resumed.
+- A snapshot is cleaned only if its parsed data is stored and its row count matches the ad pages downloaded.
+- Nothing is deleted when the health check fails, since a broken parser is exactly when you need the pages.
+- New-car pricelist pages are always kept (about 0.3 MB per run).
+
+**The trade-off:** once a snapshot's pages are gone, a later parser fix or a newly extracted field can't be
+applied to it. Its stored data stays exactly as it was parsed. Both bugs found in this project ("Call for
+price" ads, expired-ad stubs) were fixed by re-parsing raw pages, which is why the default keeps one week.
+
+Manually:
+
+```bash
+.venv/bin/python -m scraper clean-raw --dry-run
+```
+
+Add `--keep 0` to include the newest snapshot, and leave out `--dry-run` to actually delete.
+
 ### Things to keep in mind with weekly data
 
 - **Keep `config.yaml` stable** between runs. Changing the models, the cap or the delay makes weeks hard to
   compare. Each snapshot's settings are stored in the state database.
 - **An ad dropping out of the results doesn't mean it sold.** With a 300 cap it may just have been pushed
   down by newer ads. Don't infer days-to-sell from that.
-- **Disk:** about 350 MB of raw pages per weekly run, so roughly 18 GB a year. If space runs out, *move*
-  old `data/raw/` folders to an external drive rather than deleting them. When the parser changes, every
-  snapshot is re-parsed from its raw pages, so those pages need to be back in place for that.
+- **Disk:** raw pages are deleted automatically (previous section), so they stay at about 350–700 MB
+  however many weeks you collect. What does grow is about 7 MB per week of parsed data and fetch records,
+  roughly 350 MB a year.
 - **If PakWheels changes its pages,** the health check warns when more than 5% of new ads are missing
   make, model, year or mileage, or have no price. Fix the parser, then `parse` rebuilds the affected
   snapshots automatically (the code changed, so the cache is invalid).
@@ -366,6 +398,7 @@ run. The main settings:
 | `only_new_ads` | `true` | Skip ads collected in earlier runs, so each run adds only new ones |
 | `max_pages_per_search` | 30 | Safety limit on results pages per search (room for skipping already-collected ads) |
 | `resume_within_hours` | 48 | `run` resumes an unfinished snapshot younger than this; otherwise starts a new one |
+| `keep_raw_snapshots` | 1 | Newest snapshots that keep their raw pages; older ones are deleted after a healthy run |
 | `delay_seconds` | 1–2 | Random pause between requests. Values below 1 s are refused. |
 | `http.user_agent` | an honest project name | **Must not contain `python-requests`**: PakWheels returns 403 for that |
 | `quality.*` | see file | Thresholds for the quality flags |
@@ -374,8 +407,8 @@ run. The main settings:
 
 ## Design decisions
 
-**Two stages, raw pages kept.** Downloading is slow and costs the site something. Parsing is fast and
-happens on your own machine. Keeping the raw HTML means a parser bug only needs a re-parse, which takes about
+**Two stages, raw pages kept (for a while).** Downloading is slow and costs the site something. Parsing is
+fast and happens on your own machine. Keeping the raw HTML means a parser bug only needs a re-parse, which takes about
 4 minutes and makes no requests, instead of a re-crawl. This paid off: the Phase 2 review found that "Call
 for price" ads have no JSON-LD. The fix was a parser change and a re-parse.
 
@@ -531,7 +564,7 @@ Read these before drawing conclusions from the data.
 .venv/bin/python -m pytest
 ```
 
-141 tests run in about 3 seconds, with no network. They cover:
+146 tests run in about 8 seconds, with no network. They cover:
 
 - **cleaning functions:** prices in lacs, crore and compound forms; mileage in km and miles; engine size;
   relative and absolute dates; contact-info stripping; registered city.
@@ -545,7 +578,9 @@ Read these before drawing conclusions from the data.
   upgrade of state databases created before pricelists existed.
 - **weekly runs:** a second run skips ads from the first; price history picks up old ads from later results
   pages; the parse cache is used and then invalidated; resume-or-new logic; the health check; a complete
-  `run` end to end; and the launchd job definition.
+  `run` end to end; the launchd job definition; and raw-page cleanup (keeps the newest snapshots, never
+  touches unfinished ones, skips cleanup when the health check fails, and the data survives a parser
+  change).
 
 ---
 

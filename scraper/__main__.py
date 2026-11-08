@@ -7,6 +7,7 @@
     python -m scraper parse                        # raw files -> listings, price_history, new_prices
     python -m scraper run                          # the weekly job: fetch + parse + report + health check
     python -m scraper schedule install             # run it every Sunday 22:00 (macOS launchd)
+    python -m scraper clean-raw --dry-run          # how much disk deleting old raw pages would free
     python -m scraper prune --snapshot-id ID       # after editing the model list mid-snapshot
     python -m scraper report                       # parquet -> reports/quality_report.md
     python -m scraper status                       # progress of every snapshot
@@ -51,6 +52,10 @@ def main(argv: list[str] | None = None) -> int:
     pr.add_argument("--snapshot-id", required=True)
     pr.add_argument("--dry-run", action="store_true", help="only show what would be removed")
 
+    cr = sub.add_parser("clean-raw", help="delete raw pages of older snapshots whose data is stored")
+    cr.add_argument("--keep", type=int, help="newest finished snapshots to keep (default: keep_raw_snapshots)")
+    cr.add_argument("--dry-run", action="store_true", help="only show what would be deleted")
+
     sub.add_parser("report", help="write reports/quality_report.md from the parsed data")
     sub.add_parser("status", help="show progress per snapshot")
 
@@ -88,6 +93,16 @@ def main(argv: list[str] | None = None) -> int:
             write_outputs(cfg, build_price_history(cfg, state, df, args.snapshot_id, use_cache=use_cache),
                           name="price_history")
             write_outputs(cfg, build_new_prices(cfg, state, args.snapshot_id), name="new_prices")
+
+        elif args.command == "clean-raw":
+            from scraper.pipeline import delete_raw_pages
+            keep = cfg.keep_raw_snapshots if args.keep is None else args.keep
+            freed = delete_raw_pages(cfg, state, keep=keep, dry_run=args.dry_run)
+            verb = "would free" if args.dry_run else "freed"
+            if not freed:
+                log.info("nothing to delete (keeping the newest %d finished snapshot(s))", keep)
+            for sid, size in freed.items():
+                log.info("%s: %s %.0f MB", sid, verb, size / 1e6)
 
         elif args.command == "run":
             from scraper.runner import run_weekly

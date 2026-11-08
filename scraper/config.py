@@ -44,6 +44,7 @@ class Config:
     backfill_shortfall: bool = True
     only_new_ads: bool = True
     resume_within_hours: float = 48
+    keep_raw_snapshots: int = 1
     quality: dict = field(default_factory=dict)
     data_dir: Path = PROJECT_ROOT / "data"
     log_dir: Path = PROJECT_ROOT / "logs"
@@ -98,6 +99,7 @@ def load_config(path: str | Path = PROJECT_ROOT / "config.yaml") -> Config:
         backfill_shortfall=bool(raw.get("backfill_shortfall", True)),
         only_new_ads=bool(raw.get("only_new_ads", True)),
         resume_within_hours=float(raw.get("resume_within_hours", 48)),
+        keep_raw_snapshots=int(raw.get("keep_raw_snapshots", 1)),
         quality=raw.get("quality", {}),
         data_dir=_resolve(paths.get("data_dir", "data")),
         log_dir=_resolve(paths.get("log_dir", "logs")),
@@ -114,5 +116,7 @@ def _validate(cfg: Config) -> None:
         raise ValueError("config.yaml: delay must satisfy 1 <= min <= max")
     if cfg.seller_split not in {"proportional", "private_only", "equal"}:
         raise ValueError("config.yaml: seller_split must be proportional | private_only | equal")
+    if cfg.keep_raw_snapshots < 0:
+        raise ValueError("config.yaml: keep_raw_snapshots must be 0 or more")
     if "python-requests" in cfg.user_agent.lower():
         raise ValueError("config.yaml: PakWheels blocks 'python-requests' user agents; use a custom one")

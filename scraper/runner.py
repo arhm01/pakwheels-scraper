@@ -2,7 +2,8 @@
 
     fetch (new snapshot, or resume an unfinished recent one)
       -> parse (cached) -> price history + new prices -> quality report
-      -> health check -> macOS notification + logs/last_run.json
+      -> health check -> delete old raw pages (only if healthy)
+      -> macOS notification + logs/last_run.json
 
 Designed to be started by the scheduler (see scraper/schedule.py), so it
 must never need a human: it decides by itself whether to resume or start,
@@ -94,7 +95,8 @@ def _write_status(cfg: Config, status: dict) -> None:
 def run_weekly(cfg: Config, state: StateDB, dry_run: bool = False) -> int:
     """Exit code: 0 = ok, 1 = run did not complete, 2 = completed with warnings."""
     from scraper.fetch import AlreadyRunningError, Fetcher, single_instance_lock
-    from scraper.pipeline import build_dataset, build_new_prices, build_price_history, write_outputs
+    from scraper.pipeline import (build_dataset, build_new_prices, build_price_history,
+                                  delete_raw_pages, write_outputs)
     from scraper.quality import write_report
 
     snapshot_id, resuming = choose_snapshot(cfg, state)
@@ -128,6 +130,13 @@ def run_weekly(cfg: Config, state: StateDB, dry_run: bool = False) -> int:
     warnings = health_check(state, snapshot_id, listings)
     status = {"status": "warnings" if warnings else "ok", "snapshot_id": snapshot_id,
               "new_ads": new_ads, "total_ads": len(listings), "warnings": warnings}
+    if warnings:
+        # A failing health check may mean the parser is broken. Keep every raw
+        # page so the affected snapshots can be re-parsed once it's fixed.
+        log.warning("keeping all raw pages because the health check found problems")
+    else:
+        freed = delete_raw_pages(cfg, state, keep=cfg.keep_raw_snapshots)
+        status["raw_pages_deleted_mb"] = round(sum(freed.values()) / 1e6)
     _write_status(cfg, status)
     if warnings:
         for w in warnings:
