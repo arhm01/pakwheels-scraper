@@ -1,0 +1,108 @@
+"""Load and validate config.yaml.
+
+Why a dataclass instead of passing the raw dict around?
+- Typos fail loudly at startup (``cfg.max_listngs`` -> AttributeError) instead of
+  silently returning None deep inside a 4-hour run.
+- Your editor can autocomplete fields.
+"""
+
+from __future__ import annotations
+
+from dataclasses import dataclass, field
+from pathlib import Path
+
+import yaml
+
+# The project root is the folder that contains this package (scraper/..).
+PROJECT_ROOT = Path(__file__).resolve().parent.parent
+
+
+@dataclass(frozen=True)
+class ModelTarget:
+    make: str      # URL slug, e.g. "toyota"
+    model: str     # URL slug, e.g. "corolla"
+    label: str     # human name, e.g. "Toyota Corolla"
+
+
+@dataclass(frozen=True)
+class Config:
+    source: str
+    base_url: str
+    models: list[ModelTarget]
+    cities: list[str]
+    max_listings_per_model: int
+    max_pages_per_search: int
+    seller_split: str
+    delay_min: float
+    delay_max: float
+    timeout_seconds: float
+    max_retries: int
+    user_agent: str
+    max_consecutive_blocks: int
+    quality: dict = field(default_factory=dict)
+    data_dir: Path = PROJECT_ROOT / "data"
+    log_dir: Path = PROJECT_ROOT / "logs"
+    report_dir: Path = PROJECT_ROOT / "reports"
+
+    # Convenience paths derived from data_dir, so every module agrees on them.
+    @property
+    def raw_dir(self) -> Path:
+        return self.data_dir / "raw" / self.source
+
+    @property
+    def processed_dir(self) -> Path:
+        return self.data_dir / "processed"
+
+    @property
+    def state_db(self) -> Path:
+        return self.data_dir / "state.sqlite"
+
+
+def _resolve(p: str) -> Path:
+    """Relative paths in the config are relative to the project root, not to
+    wherever you happen to run the command from."""
+    path = Path(p)
+    return path if path.is_absolute() else PROJECT_ROOT / path
+
+
+def load_config(path: str | Path = PROJECT_ROOT / "config.yaml") -> Config:
+    with open(path, encoding="utf-8") as f:
+        raw = yaml.safe_load(f)  # safe_load never executes code embedded in YAML
+
+    models = [ModelTarget(**m) for m in raw["models"]]
+    delay = raw["delay_seconds"]
+    http = raw["http"]
+    paths = raw.get("paths", {})
+
+    cfg = Config(
+        source=raw.get("source", "pakwheels"),
+        base_url=raw["base_url"].rstrip("/"),
+        models=models,
+        cities=[c.strip().lower() for c in (raw.get("cities") or [])],
+        max_listings_per_model=int(raw.get("max_listings_per_model", 300)),
+        max_pages_per_search=int(raw.get("max_pages_per_search", 20)),
+        seller_split=raw.get("seller_split", "proportional"),
+        delay_min=float(delay["min"]),
+        delay_max=float(delay["max"]),
+        timeout_seconds=float(http.get("timeout_seconds", 30)),
+        max_retries=int(http.get("max_retries", 3)),
+        user_agent=http["user_agent"],
+        max_consecutive_blocks=int(http.get("max_consecutive_blocks", 3)),
+        quality=raw.get("quality", {}),
+        data_dir=_resolve(paths.get("data_dir", "data")),
+        log_dir=_resolve(paths.get("log_dir", "logs")),
+        report_dir=_resolve(paths.get("report_dir", "reports")),
+    )
+    _validate(cfg)
+    return cfg
+
+
+def _validate(cfg: Config) -> None:
+    if not cfg.models:
+        raise ValueError("config.yaml: `models` must list at least one model")
+    if cfg.delay_min < 1 or cfg.delay_max < cfg.delay_min:
+        raise ValueError("config.yaml: delay must satisfy 1 <= min <= max")
+    if cfg.seller_split not in {"proportional", "private_only", "equal"}:
+        raise ValueError("config.yaml: seller_split must be proportional | private_only | equal")
+    if "python-requests" in cfg.user_agent.lower():
+        raise ValueError("config.yaml: PakWheels blocks 'python-requests' user agents; use a custom one")

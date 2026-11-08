@@ -1,0 +1,12 @@
+# HTTP downloading
+requests>=2.32
+# HTML parsing: BeautifulSoup is the friendly API, lxml is the fast parser underneath
+beautifulsoup4>=4.12
+lxml>=5.0
+# Tabular data + Parquet output (pyarrow is the Parquet engine pandas uses)
+pandas>=2.2
+pyarrow>=15.0
+# Reading config.yaml
+PyYAML>=6.0
+# Tests
+pytest>=8.0

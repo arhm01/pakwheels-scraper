@@ -1,0 +1,277 @@
+"""Stage 1: download raw pages to disk. No parsing of car data happens here.
+
+Flow for one snapshot:
+
+  for each model (and city, if configured):
+      1. fetch the UNFILTERED search page 1  -> read private/dealer counts
+      2. split the per-model cap between private sellers and dealers
+      3. walk the seller_1 (private) pages, then seller_2 (dealer) pages,
+         queueing listing URLs in the state table until each quota is met
+  then:
+      4. download every queued listing page
+
+Every downloaded page is saved gzip-compressed under
+    data/raw/pakwheels/<snapshot_id>/{search,listings}/...
+and recorded in the SQLite state table, so the run can be resumed and the
+parse stage can be re-run any number of times without touching the network.
+"""
+
+from __future__ import annotations
+
+import gzip
+import logging
+import random
+import time
+from collections import Counter
+from dataclasses import asdict
+from datetime import datetime, timezone
+from pathlib import Path
+
+import requests
+
+from scraper.config import Config, ModelTarget
+from scraper.parse_search import SearchPage, listing_id_from_url, parse_search_page
+from scraper.state import StateDB
+
+log = logging.getLogger("scraper.fetch")
+
+# PakWheels' URL segment for each seller type (found in recon).
+SELLER_SEGMENT = {"private": "seller_1", "dealer": "seller_2"}
+
+
+class BlockedError(RuntimeError):
+    """Raised when the site keeps answering 403/429: we stop instead of hammering."""
+
+
+# ---------------------------------------------------------------------------
+# Small pure helpers (unit-tested in tests/test_fetch_helpers.py)
+# ---------------------------------------------------------------------------
+
+def new_snapshot_id(now: datetime | None = None) -> str:
+    """e.g. '20261108T165012Z'. Sortable, unique per second, UTC."""
+    return (now or datetime.now(timezone.utc)).strftime("%Y%m%dT%H%M%SZ")
+
+
+def search_url(base_url: str, target: ModelTarget, city: str | None = None, seller: str | None = None) -> str:
+    """Build a search URL from path-segment filters (pattern found in recon)."""
+    parts = [f"mk_{target.make}", f"md_{target.model}"]
+    if city:
+        parts.append(f"ct_{city}")
+    if seller:
+        parts.append(SELLER_SEGMENT[seller])
+    return f"{base_url}/used-cars/search/-/" + "/".join(parts) + "/"
+
+
+def allocate_quota(cap: int, counts: dict[str, int | None], mode: str) -> dict[str, int]:
+    """Split the per-model cap between private sellers and dealers.
+
+    proportional: mirror the real market mix. Corolla has 8,550 private vs 808
+    dealer ads, so a 300 cap becomes 274 private + 26 dealer. Without this,
+    walking both lists equally would make dealers ~50% of our data instead of ~9%.
+    """
+    private, dealer = counts.get("private"), counts.get("dealer")
+    if mode == "private_only":
+        quota = {"private": cap, "dealer": 0}
+    elif mode == "equal" or private is None or dealer is None:
+        if mode == "proportional":
+            log.warning("seller counts unavailable; falling back to an equal split")
+        quota = {"private": cap - cap // 2, "dealer": cap // 2}
+    else:
+        total = private + dealer
+        p = round(cap * private / total) if total else 0
+        quota = {"private": p, "dealer": cap - p if total else 0}
+    # Never ask for more ads than exist.
+    for k in quota:
+        if counts.get(k) is not None:
+            quota[k] = min(quota[k], counts[k])
+    return quota
+
+
+# ---------------------------------------------------------------------------
+# HTTP client
+# ---------------------------------------------------------------------------
+
+class PoliteClient:
+    """A requests.Session wrapper that waits between requests, retries
+    transient errors with growing back-off, and stops if we're being blocked."""
+
+    def __init__(self, cfg: Config):
+        self.cfg = cfg
+        self.session = requests.Session()       # reuses TCP connections = lighter on the server
+        self.session.headers.update({
+            "User-Agent": cfg.user_agent,
+            "Accept": "text/html,application/xhtml+xml",
+            "Accept-Language": "en-US,en;q=0.8",
+        })
+        self._last_request = 0.0
+        self._consecutive_blocks = 0
+        self.requests_made = 0
+
+    def _wait_politely(self) -> None:
+        delay = random.uniform(self.cfg.delay_min, self.cfg.delay_max)
+        elapsed = time.monotonic() - self._last_request
+        if elapsed < delay:
+            time.sleep(delay - elapsed)
+
+    def get(self, url: str) -> requests.Response:
+        last_error: Exception | None = None
+        for attempt in range(1, self.cfg.max_retries + 1):
+            self._wait_politely()
+            self._last_request = time.monotonic()
+            self.requests_made += 1
+            try:
+                resp = self.session.get(url, timeout=self.cfg.timeout_seconds)
+            except requests.RequestException as e:   # timeout, DNS, connection reset...
+                last_error = e
+                log.warning("attempt %d/%d failed for %s: %s", attempt, self.cfg.max_retries, url, e)
+                time.sleep(self.cfg.delay_max * 2 ** attempt)
+                continue
+
+            if resp.status_code in (403, 429):
+                self._consecutive_blocks += 1
+                log.warning("HTTP %d (%d in a row) for %s", resp.status_code, self._consecutive_blocks, url)
+                if self._consecutive_blocks >= self.cfg.max_consecutive_blocks:
+                    raise BlockedError(f"{self._consecutive_blocks} consecutive 403/429 responses; stopping")
+                if resp.status_code == 429:                       # "slow down": wait and retry
+                    retry_after = resp.headers.get("Retry-After", "")
+                    time.sleep(int(retry_after) if retry_after.isdigit() else 60)
+                    continue
+                return resp                                       # 403: don't retry this URL
+            self._consecutive_blocks = 0
+
+            if resp.status_code >= 500:                           # server trouble: retry later
+                log.warning("HTTP %d for %s (attempt %d)", resp.status_code, url, attempt)
+                time.sleep(self.cfg.delay_max * 2 ** attempt)
+                continue
+            return resp                                           # 2xx, 3xx-followed, or 404
+        if last_error:
+            raise last_error
+        return resp
+
+
+# ---------------------------------------------------------------------------
+# The fetcher
+# ---------------------------------------------------------------------------
+
+class Fetcher:
+    def __init__(self, cfg: Config, snapshot_id: str, state: StateDB, client: PoliteClient | None = None):
+        self.cfg = cfg
+        self.snapshot_id = snapshot_id
+        self.state = state
+        self.client = client or PoliteClient(cfg)
+        self.snapshot_dir = cfg.raw_dir / snapshot_id
+        self.stats = Counter()
+
+    # --- storage -----------------------------------------------------------
+    def _save(self, relative_name: str, content: bytes) -> str:
+        """Write gzip-compressed bytes. We store the exact bytes the server sent
+        (not decoded text), so nothing is lost or re-encoded. Returns the path
+        relative to the data dir, which keeps the state DB portable."""
+        path = self.snapshot_dir / relative_name
+        path.parent.mkdir(parents=True, exist_ok=True)
+        with gzip.open(path, "wb") as f:
+            f.write(content)
+        return str(path.relative_to(self.cfg.data_dir))
+
+    def _read(self, file_path: str) -> bytes:
+        with gzip.open(self.cfg.data_dir / file_path, "rb") as f:
+            return f.read()
+
+    def get_page(self, url: str, kind: str, file_name: str, meta: dict) -> bytes | None:
+        """Return page bytes: from disk if this snapshot already has it,
+        otherwise download, save, and record it. None if the download failed."""
+        self.state.add_url(self.snapshot_id, url, kind, meta)
+        row = self.state.get(self.snapshot_id, url)
+        if row["status"] == "done":
+            self.stats[f"{kind}_from_disk"] += 1
+            return self._read(row["file_path"])
+
+        try:
+            resp = self.client.get(url)
+        except requests.RequestException as e:
+            self.state.mark_failed(self.snapshot_id, url, None, repr(e))
+            self.stats[f"{kind}_failed"] += 1
+            return None
+
+        if resp.status_code != 200:
+            self.state.mark_failed(self.snapshot_id, url, resp.status_code, f"HTTP {resp.status_code}")
+            self.stats[f"{kind}_failed"] += 1
+            return None
+
+        path = self._save(file_name, resp.content)
+        self.state.mark_done(self.snapshot_id, url, resp.status_code, path, resp.url)
+        self.stats[f"{kind}_fetched"] += 1
+        return resp.content
+
+    # --- discovery ---------------------------------------------------------
+    def discover(self, target: ModelTarget, city: str | None, cap: int) -> None:
+        scope = f"{target.make}/{target.model}" + (f"/{city}" if city else "")
+        tag = f"{target.make}_{target.model}" + (f"_{city}" if city else "")
+        base_meta = {"scope": scope, "make": target.make, "model": target.model,
+                     "label": target.label, "city_filter": city}
+
+        # 1. Unfiltered page 1, only to read how many private vs dealer ads exist.
+        first_url = search_url(self.cfg.base_url, target, city)
+        html = self.get_page(first_url, "search", f"search/{tag}_all_p1.html.gz",
+                             {**base_meta, "seller_type": None, "page": 1})
+        if html is None:
+            log.error("[%s] could not load the first search page; skipping (check the slug in config.yaml)", scope)
+            return
+        counts = parse_search_page(html).seller_counts
+        quota = allocate_quota(cap, counts, self.cfg.seller_split)
+        log.info("[%s] available %s -> quota %s", scope, counts, quota)
+
+        # 2. Walk each seller type's result pages until its quota is filled.
+        for seller_type, wanted in quota.items():
+            have = self.state.count_listings(self.snapshot_id, scope, seller_type)  # >0 when resuming
+            url, page_no = search_url(self.cfg.base_url, target, city, seller_type), 1
+            while url and have < wanted and page_no <= self.cfg.max_pages_per_search:
+                html = self.get_page(url, "search", f"search/{tag}_{seller_type}_p{page_no}.html.gz",
+                                     {**base_meta, "seller_type": seller_type, "page": page_no})
+                if html is None:
+                    break
+                page: SearchPage = parse_search_page(html)
+                if not page.cards:
+                    break
+                for card in page.cards:
+                    if have >= wanted:
+                        break
+                    meta = {**base_meta, "seller_type": seller_type, "listing_id": card.listing_id}
+                    # add_url returns False for ads already queued (featured ads
+                    # repeat across pages), so duplicates don't eat the quota.
+                    if self.state.add_url(self.snapshot_id, card.url, "listing", meta):
+                        have += 1
+                url, page_no = page.next_page_url, page_no + 1
+            log.info("[%s] %s: queued %d/%d listings", scope, seller_type, have, wanted)
+
+    # --- listing download ----------------------------------------------------
+    def fetch_listings(self) -> None:
+        todo = self.state.to_fetch(self.snapshot_id, "listing", self.cfg.max_retries)
+        log.info("downloading %d listing pages", len(todo))
+        for i, row in enumerate(todo, 1):
+            listing_id = listing_id_from_url(row["url"])
+            self.get_page(row["url"], "listing", f"listings/{listing_id}.html.gz", {})
+            if i % 25 == 0 or i == len(todo):
+                log.info("listings: %d/%d done (%d requests so far)", i, len(todo), self.client.requests_made)
+
+    # --- whole run ---------------------------------------------------------
+    def run(self, targets: list[ModelTarget], cap: int) -> Counter:
+        resumed = not self.state.start_snapshot(self.snapshot_id, {
+            "cap_per_model": cap, "models": [asdict(t) for t in targets],
+            "cities": self.cfg.cities, "seller_split": self.cfg.seller_split,
+        })
+        log.info("%s snapshot %s", "RESUMING" if resumed else "starting", self.snapshot_id)
+        try:
+            for target in targets:
+                for city in (self.cfg.cities or [None]):
+                    self.discover(target, city, cap)
+            self.fetch_listings()
+            self.state.finish_snapshot(self.snapshot_id)
+        except BlockedError as e:
+            log.error("%s. Progress is saved; resume later with --snapshot-id %s", e, self.snapshot_id)
+        except KeyboardInterrupt:
+            log.warning("interrupted. Resume with --snapshot-id %s", self.snapshot_id)
+        finally:
+            log.info("run stats: %s | requests made: %d", dict(self.stats), self.client.requests_made)
+            log.info("state table: %s", self.state.summary(self.snapshot_id))
+        return self.stats

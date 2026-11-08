@@ -1,0 +1,78 @@
+# =============================================================================
+# PakWheels scraper configuration
+# Edit this file to change WHAT gets scraped and HOW politely.
+# Every value here is read by scraper/config.py, which also validates it.
+# =============================================================================
+
+source: pakwheels
+base_url: https://www.pakwheels.com
+
+# -----------------------------------------------------------------------------
+# Target models.
+# `make` and `model` are the slugs PakWheels uses in its search URLs:
+#   https://www.pakwheels.com/used-cars/search/-/mk_<make>/md_<model>/
+# To find a slug: search the model on pakwheels.com and copy it from the URL.
+# `label` is just a human-readable name for logs and reports.
+# -----------------------------------------------------------------------------
+models:
+  - { make: toyota, model: corolla,  label: Toyota Corolla }
+  - { make: honda,  model: civic,    label: Honda Civic }
+  - { make: honda,  model: city,     label: Honda City }
+  - { make: suzuki, model: alto,     label: Suzuki Alto }
+  - { make: suzuki, model: cultus,   label: Suzuki Cultus }
+  - { make: suzuki, model: wagon-r,  label: Suzuki Wagon R }
+  - { make: suzuki, model: mehran,   label: Suzuki Mehran }
+  - { make: toyota, model: yaris,    label: Toyota Yaris }
+  - { make: honda,  model: br-v,     label: Honda BR-V }
+  - { make: kia,    model: sportage, label: KIA Sportage }
+
+# -----------------------------------------------------------------------------
+# Cities (PakWheels city slugs, e.g. lahore, karachi, islamabad, rawalpindi).
+#   []                    -> search the whole country (default)
+#   [lahore, karachi]     -> search each city separately; the per-model cap
+#                            below then applies to EACH (model, city) pair.
+# -----------------------------------------------------------------------------
+cities: []
+
+# Maximum number of listings to collect per model (per model+city if cities set).
+max_listings_per_model: 300
+
+# Safety limit on result pages walked per search (one search = model + seller type).
+# ~25 new ads per page, so 20 pages is plenty for a 300-ad cap.
+max_pages_per_search: 20
+
+# How to divide the per-model cap between private sellers and dealers:
+#   proportional -> split by the real private/dealer counts PakWheels shows
+#                   (avoids over-sampling dealers; see docs/recon_report.md)
+#   private_only -> only private sellers
+#   equal        -> 50/50 split
+seller_split: proportional
+
+# Random pause between ANY two requests, in seconds. A random range looks less
+# robotic than a fixed interval and spreads load. Please don't go below ~2s.
+delay_seconds:
+  min: 3
+  max: 6
+
+http:
+  timeout_seconds: 30
+  max_retries: 3          # retries for timeouts / 5xx / 429, with growing back-off
+  # We identify ourselves honestly. NOTE: PakWheels returns 403 for any
+  # User-Agent containing "python-requests" (the library's default), so a
+  # custom UA is required, not optional.
+  user_agent: "pakwheels-portfolio-scraper/0.1 (personal data-analytics project)"
+  # Stop the whole run after this many 403/429 responses in a row: it means
+  # we are being blocked, and continuing would be rude and pointless.
+  max_consecutive_blocks: 3
+
+# Thresholds used by the data-quality report (flag only, never delete).
+quality:
+  min_price_pkr: 300000
+  max_price_pkr: 150000000   # 15 crore; above this is almost surely a typo
+  min_mileage_km: 100
+  max_mileage_km: 500000
+
+paths:
+  data_dir: data             # raw pages, state DB and processed output go here
+  log_dir: logs
+  report_dir: reports
