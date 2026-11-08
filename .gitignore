@@ -1,0 +1,18 @@
+# --- Scraped data: never commit (raw pages are PakWheels' content; see README) ---
+data/
+logs/
+*.sqlite
+*.db
+
+# --- Python ---
+__pycache__/
+*.py[cod]
+.venv/
+venv/
+.pytest_cache/
+*.egg-info/
+
+# --- OS / editor ---
+.DS_Store
+.idea/
+.vscode/
