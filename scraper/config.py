@@ -42,6 +42,8 @@ class Config:
     skip_featured: bool = True
     max_empty_pages: int = 3
     backfill_shortfall: bool = True
+    only_new_ads: bool = True
+    resume_within_hours: float = 48
     quality: dict = field(default_factory=dict)
     data_dir: Path = PROJECT_ROOT / "data"
     log_dir: Path = PROJECT_ROOT / "logs"
@@ -94,6 +96,8 @@ def load_config(path: str | Path = PROJECT_ROOT / "config.yaml") -> Config:
         skip_featured=bool(raw.get("skip_featured", True)),
         max_empty_pages=int(raw.get("max_empty_pages", 3)),
         backfill_shortfall=bool(raw.get("backfill_shortfall", True)),
+        only_new_ads=bool(raw.get("only_new_ads", True)),
+        resume_within_hours=float(raw.get("resume_within_hours", 48)),
         quality=raw.get("quality", {}),
         data_dir=_resolve(paths.get("data_dir", "data")),
         log_dir=_resolve(paths.get("log_dir", "logs")),

@@ -217,6 +217,10 @@ class Fetcher:
         self.client = client or PoliteClient(cfg)
         self.snapshot_dir = cfg.raw_dir / snapshot_id
         self.stats = Counter()
+        # only_new_ads: ids downloaded in EARLIER snapshots are skipped during
+        # discovery, so a weekly run collects only ads we don't have yet.
+        self.seen_before: set[str] = (
+            state.listing_ids_downloaded(exclude_snapshot=snapshot_id) if cfg.only_new_ads else set())
 
     # --- storage -----------------------------------------------------------
     def _save(self, relative_name: str, content: bytes) -> str:
@@ -333,6 +337,12 @@ class Fetcher:
                 if self.cfg.skip_featured and card.is_featured:
                     self.stats["featured_skipped"] += 1
                     continue
+                if card.listing_id in self.seen_before:
+                    # Already collected in an earlier run: don't download it
+                    # again and don't count it toward the cap. (Its current
+                    # price is still recorded later, from this results page.)
+                    self.stats["collected_before_skipped"] += 1
+                    continue
                 if card.listing_id not in seen_in_walk:
                     seen_in_walk.add(card.listing_id)
                     new_in_walk += 1
@@ -382,6 +392,9 @@ class Fetcher:
             "cities": self.cfg.cities, "seller_split": self.cfg.seller_split,
         })
         log.info("%s snapshot %s", "RESUMING" if resumed else "starting", self.snapshot_id)
+        if self.cfg.only_new_ads:
+            log.info("only_new_ads: skipping %d ads already collected in earlier snapshots",
+                     len(self.seen_before))
         try:
             self.fetch_pricelists(targets)
             if used:

@@ -19,6 +19,7 @@ project.
 - [Results at a glance](#results-at-a-glance)
 - [What is collected (and what isn't)](#what-is-collected-and-what-isnt)
 - [Quick start](#quick-start)
+- [Keeping the data up to date](#keeping-the-data-up-to-date)
 - [How it works](#how-it-works)
 - [Configuration](#configuration)
 - [Design decisions](#design-decisions)
@@ -44,7 +45,7 @@ Snapshot `20261108T170812Z` (8–9 November 2026):
 | Seller mix | 89% private, 11% dealer |
 | Price range | PKR 320,000 – 89,000,000 (median 5.6M) |
 | Model years | 1967 – 2026 (median 2021) |
-| Rows with any quality flag | 8.5% (flagged, never deleted) |
+| Rows with any quality flag | 8.4% (flagged, never deleted) |
 
 Full numbers: [`reports/quality_report.md`](reports/quality_report.md). How the 30 models were chosen:
 [`docs/model_selection.md`](docs/model_selection.md). What the site looks like under the hood:
@@ -65,7 +66,7 @@ or fill in values.
 | **Price** | `price_raw` (exactly as shown, e.g. "PKR 37.5 lacs"), `price_pkr` (integer rupees), `price_flag` (see [Data quality](#data-quality)) |
 | **Car** | `title`, `make`, `model`, `variant`, `model_year`, `mileage_km`, `engine_capacity_cc`, `fuel_type`, `transmission`, `body_type`, `color`, `assembly` (Local / Imported), `registered_city` (or `unregistered`), `condition`, `features` (JSON list), `feature_count` |
 | **Listing context** | `city`, `area`, `province`, `last_updated_raw` / `last_updated_date`, `search_updated_raw` / `search_updated_date` (the "Updated 2 hours ago" text on the results page, turned into a date), `seller_type` (`private` / `dealer`), `is_featured`, `is_managed`, `has_inspection_report`, `inspection_score`, `image_count`, `is_active`, `description_text` |
-| **Quality helpers** | `jsonld_found` (did the page have structured data?), `quality_flags` (semicolon-separated list) |
+| **Quality helpers** | `jsonld_found` (did the page have structured data?), `repost_of` (ID of the earlier ad this looks like a repost of), `quality_flags` (semicolon-separated list) |
 
 Output files:
 
@@ -74,6 +75,8 @@ Output files:
 - `data/processed/listings.csv`: the same data for Excel and Google Sheets. It is UTF-8 with a BOM, so Excel
   shows Urdu text correctly.
 - `data/processed/new_prices.parquet` / `.csv`: today's new-car prices (next section).
+- `data/processed/price_history.parquet` / `.csv`: every price seen per ad, across weekly runs (see
+  [Price history](#price-history-price_historyparquet)).
 
 ### New-car prices (`new_prices.parquet`)
 
@@ -172,7 +175,8 @@ often as you like after changing the parser.
 .venv/bin/python -m scraper parse
 ```
 
-To parse only one snapshot (repeat the flag for several), add `--snapshot-id <ID>`.
+To parse only one snapshot (repeat the flag for several), add `--snapshot-id <ID>`. Each snapshot is cached
+after its first parse, so re-runs take seconds; `--no-cache` forces a full re-parse.
 
 ### Stage 3: quality report
 
@@ -184,11 +188,113 @@ To parse only one snapshot (repeat the flag for several), add `--snapshot-id <ID
 
 | Command | What it does |
 |---|---|
+| `python -m scraper run` | The whole weekly job in one command (see [Keeping the data up to date](#keeping-the-data-up-to-date)) |
+| `python -m scraper schedule install` | Run it automatically every week (macOS) |
 | `python -m scraper status` | Progress of every snapshot (how many pages are done, pending or failed) |
 | `python -m scraper prune --snapshot-id ID --dry-run` | After **removing** a model from `config.yaml` mid-snapshot: shows (or, without `--dry-run`, deletes) its *not-yet-downloaded* queue entries. Downloaded pages are never deleted. |
 | `python -m scraper --help` | All options |
 
 Logs go to the console and to `logs/scraper.log`, with counts at each step.
+
+## Keeping the data up to date
+
+### How often: once a week
+
+How fresh our ~300 ads per model are (snapshot of 8 November 2026):
+
+| Model group | The 300 ads span about… | Consequence |
+|---|---|---|
+| Corolla, Civic, City, Cultus, Alto | the last **1 day** (90% updated today or yesterday) | Each run catches one day's activity; next week's batch is almost entirely new ads |
+| Yaris, Hilux, H6, Prado, Fortuner… | 2–4 weeks | Some overlap week to week |
+| The 13 rarer models | 6–8 weeks, i.e. every regular ad on the site | Each week adds only the few genuinely new ads |
+
+Weekly works because asking prices move slowly, ads stay up for weeks, and popular models get a fresh batch
+every time. Each run is about 8,000 requests and 3.5 hours. **Run at the same weekday and time each week**,
+because "freshest 300" depends on when you look.
+
+### Run it automatically (macOS)
+
+```bash
+.venv/bin/python -m scraper schedule install --day sun --at 22:00
+```
+
+This installs a launchd job, macOS's built-in scheduler. Every Sunday at 22:00 it runs `python -m scraper
+run` under `caffeinate` so the Mac stays awake. If the Mac is asleep at 22:00, the job runs when it wakes;
+if the Mac is switched off, that week is skipped. Other commands:
+
+| Command | What it does |
+|---|---|
+| `python -m scraper schedule status` | When the next run is, and the result of the last one |
+| `python -m scraper schedule test` | Starts a dry run through launchd to prove the job can start (e.g. that macOS allows it to read `~/Documents`) |
+| `python -m scraper schedule remove` | Uninstalls the job |
+
+On Linux, add `cd /path/to/pakwheels-scraper && .venv/bin/python -m scraper run` to `crontab -e` instead.
+
+### Or run it by hand
+
+```bash
+caffeinate -i .venv/bin/python -m scraper run
+```
+
+`run` does everything in order:
+1. Resume the last snapshot if it was interrupted less than 48 h ago (`resume_within_hours`); otherwise start
+   a new one.
+2. Fetch, then parse, then write price history and new prices, then the quality report.
+3. Run a **health check** and post a macOS notification with the result. The result is also saved to
+   `logs/last_run.json`.
+
+It never runs twice at once (lock file). Exit codes: 0 = ok, 1 = didn't finish (it resumes next time),
+2 = finished with warnings.
+
+### How duplicates are prevented
+
+| Problem | Solution |
+|---|---|
+| **The same ad collected again next week** | `only_new_ads: true`. While walking the results, any ad already downloaded in an earlier snapshot is skipped and doesn't count toward the 300. Each run therefore adds up to 300 ads per model that you **don't have yet**, and every ad appears **once** in `listings.parquet`. |
+| **The same ad twice within one run** | Impossible. The state table's key is (snapshot, URL), and the dataset is de-duplicated on (source, snapshot, listing ID). |
+| **Reposts** (the same car, a new ad ID, often a new price) | Matched across **all** runs by a fingerprint of the car: make, model, variant, year, mileage, colour, registration city and city. Price is ignored on purpose. The first ad seen is the original; later copies get `repost_of = <original ad ID>` and the `possible_repost` flag. Use `listings[listings.repost_of.isna()]` for one row per car. |
+| **Price changes on ads you already have** | Recorded for free in `price_history.parquet` (below), so you don't need to download the ad again. |
+
+To switch back to independent market snapshots (the same ad may appear in many), set `only_new_ads: false`.
+
+### Price history (`price_history.parquet`)
+
+Every price seen for every collected ad, one row per (ad, snapshot, kind of observation):
+
+| Column | Meaning |
+|---|---|
+| `listing_id`, `snapshot_id` | Which ad, which run |
+| `observed_at` | When the page was downloaded (UTC) |
+| `observed_via` | `ad_page` (once, when the ad was collected) or `search_card` (each run in which the ad appeared on a results page we walked) |
+| `price_raw`, `price_pkr` | As shown, and in rupees |
+
+Results-page cards **round** the price for display ("PKR 1.01 crore" for an ad page's 10,126,960), so treat
+differences under about 0.5% as rounding. In the first snapshot, 167 of 180 card/ad-page differences were
+rounding. The other 13 were real price edits made during the run itself.
+
+Coverage is partial: an old ad gets a new observation only when it appears on a results page we walked that
+week. Results are sorted by most recently updated, so ads whose sellers keep "bumping" them are observed most
+often.
+
+### Parsing stays fast as runs pile up
+
+Each snapshot is parsed once and cached in `data/processed/cache/`. After the first time, `parse` takes about
+1 second per snapshot instead of 4–5 minutes. The cache rebuilds itself when the parsing code changes or the
+snapshot gains pages. `parse --no-cache` forces a full re-parse.
+
+### Things to keep in mind with weekly data
+
+- **Keep `config.yaml` stable** between runs. Changing the models, the cap or the delay makes weeks hard to
+  compare. Each snapshot's settings are stored in the state database.
+- **An ad dropping out of the results doesn't mean it sold.** With a 300 cap it may just have been pushed
+  down by newer ads. Don't infer days-to-sell from that.
+- **Disk:** about 350 MB of raw pages per weekly run, so roughly 18 GB a year. If space runs out, *move*
+  old `data/raw/` folders to an external drive rather than deleting them. When the parser changes, every
+  snapshot is re-parsed from its raw pages, so those pages need to be back in place for that.
+- **If PakWheels changes its pages,** the health check warns when more than 5% of new ads are missing
+  make, model, year or mileage, or have no price. Fix the parser, then `parse` rebuilds the affected
+  snapshots automatically (the code changed, so the cache is invalid).
+- **If a run is blocked** (3 refusals in a row), it stops politely, notifies you, and resumes at the next run.
 
 ---
 
@@ -238,7 +344,8 @@ For each downloaded ad page, values are read in this order:
 The search pages add `seller_type`, the relative "Updated X ago" text, and the featured status. Cleaning
 functions in `scraper/cleaning.py` turn text into numbers ("37.5 lacs" → 3,750,000; "1 crore 25 lac" →
 12,500,000; "130,000 km" → 130000; "Updated 3 days ago" → a date in Pakistan time). Rows are de-duplicated
-on (`source`, `snapshot_id`, `listing_id`).
+on (`source`, `snapshot_id`, `listing_id`). Every card on every results page is also kept as a price
+observation (`price_history`). Quality flags and reposts are computed last, across all snapshots together.
 
 ---
 
@@ -256,6 +363,9 @@ run. The main settings:
 | `seller_split` | `proportional` | Or `equal` / `private_only` |
 | `skip_featured` | `true` | Ignore paid "featured" ads during discovery |
 | `backfill_shortfall` | `true` | Let one seller type fill the other's shortfall |
+| `only_new_ads` | `true` | Skip ads collected in earlier runs, so each run adds only new ones |
+| `max_pages_per_search` | 30 | Safety limit on results pages per search (room for skipping already-collected ads) |
+| `resume_within_hours` | 48 | `run` resumes an unfinished snapshot younger than this; otherwise starts a new one |
 | `delay_seconds` | 1–2 | Random pause between requests. Values below 1 s are refused. |
 | `http.user_agent` | an honest project name | **Must not contain `python-requests`**: PakWheels returns 403 for that |
 | `quality.*` | see file | Thresholds for the quality flags |
@@ -327,7 +437,7 @@ and every flag.
 | Flag | Rule | Rows in the current snapshot |
 |---|---|---|
 | `mileage_below_min` | mileage < 100 km | 512. **465 of them are 2025–26 cars**, mostly brand new (see tips below). About 47 are older cars with placeholders like "1 km". |
-| `possible_repost` | same model, year, mileage, price and city under different ad IDs | 135 |
+| `possible_repost` | same make, model, variant, year, mileage, colour, registration city and city as an **earlier** ad with a different ID, in any snapshot; price ignored. `repost_of` names the earlier ad. | 77 |
 | `mileage_above_max` | mileage > 500,000 km | 25, including junk values like 999,998 |
 | `missing_core_fields` | make, model or year is missing | 1 (an ad that expired mid-run) |
 | `price_below_min` / `price_above_max` | price < PKR 300,000 or > 150,000,000 | 0 |
@@ -361,7 +471,9 @@ Read these before drawing conclusions from the data.
    site's default order: most recently updated first. The sample is the *freshest* ~300 ads per model, not a
    random 300.
 4. **Dealer reposts and bumps.** Dealers re-post or "bump" the same car to stay at the top. `possible_repost`
-   catches exact duplicates. Re-posts with a slightly changed price or mileage won't be caught.
+   catches reposts even when the price changed, across weeks. It misses reposts where the mileage or variant
+   was also edited, and it can wrongly match two different cars that share a round mileage like "100,000 km".
+   It's a flag, not proof.
 5. **Dealers are under-represented, most of all for premium and SUV models.** Across the 30 models, 13.3% of
    all ads on the site are from dealers, but only 10.9% of our sample. Most dealer ads are paid "featured"
    ads, which we skip, and the top-up fills the gap with private ads. The gap is small for mass-market cars
@@ -419,7 +531,7 @@ Read these before drawing conclusions from the data.
 .venv/bin/python -m pytest
 ```
 
-133 tests run in about 3 seconds, with no network. They cover:
+141 tests run in about 3 seconds, with no network. They cover:
 
 - **cleaning functions:** prices in lacs, crore and compound forms; mileage in km and miles; engine size;
   relative and absolute dates; contact-info stripping; registered city.
@@ -431,6 +543,9 @@ Read these before drawing conclusions from the data.
   slow-down.
 - **the full pipeline** (listings and new prices) **and quality flags,** end to end, plus the one-time
   upgrade of state databases created before pricelists existed.
+- **weekly runs:** a second run skips ads from the first; price history picks up old ads from later results
+  pages; the parse cache is used and then invalidated; resume-or-new logic; the health check; a complete
+  `run` end to end; and the launchd job definition.
 
 ---
 
@@ -441,7 +556,7 @@ pakwheels-scraper/
 ├── config.yaml              # what to scrape and how politely (start here)
 ├── requirements.txt
 ├── scraper/
-│   ├── __main__.py          # CLI: fetch / parse / report / status / prune
+│   ├── __main__.py          # CLI: fetch / parse / run / schedule / report / status / prune
 │   ├── config.py            # loads + validates config.yaml
 │   ├── fetch.py             # stage 1: polite HTTP client, discovery, downloading
 │   ├── state.py             # SQLite state table (resumability)
@@ -449,8 +564,10 @@ pakwheels-scraper/
 │   ├── parse_listing.py     # ad page -> one dict of fields
 │   ├── parse_pricelist.py   # brand pricelist -> one dict per new-car variant
 │   ├── cleaning.py          # text -> numbers/dates (unit-tested)
-│   ├── pipeline.py          # stage 2: raw pages -> listings + new_prices (Parquet/CSV)
-│   ├── quality.py           # flags + quality_report.md
+│   ├── pipeline.py          # stage 2: raw pages -> listings, price_history, new_prices (+ parse cache)
+│   ├── quality.py           # flags, cross-run repost matching, quality_report.md
+│   ├── runner.py            # `run`: the weekly job + health check + notification
+│   ├── schedule.py          # `schedule`: install/remove the weekly launchd job (macOS)
 │   └── logging_setup.py
 ├── tests/                   # pytest; fixtures/ = saved real pages (gzipped)
 ├── docs/
@@ -460,7 +577,7 @@ pakwheels-scraper/
 │   └── quality_report.md    # generated by `python -m scraper report`
 └── data/  logs/             # created at run time, git-ignored, never committed
     ├── raw/pakwheels/<snapshot_id>/{search,listings,pricelist}/*.html.gz
-    ├── processed/listings.parquet/.csv, new_prices.parquet/.csv
+    ├── processed/{listings,price_history,new_prices}.parquet/.csv, cache/
     └── state.sqlite
 ```
 

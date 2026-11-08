@@ -1,12 +1,20 @@
 # Data quality report
 
-_Generated 2026-11-08 21:33 UTC from `data/processed/listings.parquet`._
+_Generated 2026-11-08 22:42 UTC from `data/processed/listings.parquet`._
 
 ## Overview
 
 - Rows: **7,361**
 - Snapshots: 20261108T170812Z
 - Active listings: 7,349 / inactive (expired/sold): 12
+
+## Rows per snapshot
+
+With `only_new_ads`, each snapshot adds only ads not collected before.
+
+| snapshot_id | rows | possible_reposts |
+|---|---|---|
+| 20261108T170812Z | 7,361 | 77 |
 
 ## Rows per source and model
 
@@ -53,7 +61,7 @@ _Generated 2026-11-08 21:33 UTC from `data/processed/listings.parquet`._
 
 ## Missing values per field
 
-Fields that are legitimately optional (area, inspection_score, variant on old ads) are expected to have gaps. `price_flag` and `quality_flags` are left out: for them, empty means "no problem found".
+Fields that are legitimately optional (area, inspection_score, variant on old ads) are expected to have gaps. `price_flag`, `quality_flags` and `repost_of` are left out: for them, empty means "no problem found".
 
 | field | % missing |
 |---|---|
@@ -139,12 +147,12 @@ Fields that are legitimately optional (area, inspection_score, variant on old ad
 
 ## Flagged rows (kept in the data, not deleted)
 
-Thresholds: price < 300,000 or > 150,000,000 PKR; mileage < 100 or > 500,000 km; model year > scrape year + 1; possible_repost = same model/year/mileage/price/city under different ids.
+Thresholds: price < 300,000 or > 150,000,000 PKR; mileage < 100 or > 500,000 km; model year > scrape year + 1; possible_repost = same make/model/variant/year/mileage/colour/registration/city as an EARLIER ad with a different id (any snapshot; price ignored); `repost_of` names that ad.
 
 | flag | rows |
 |---|---|
 | mileage_below_min | 512 |
-| possible_repost | 135 |
+| possible_repost | 77 |
 | mileage_above_max | 25 |
 | missing_core_fields | 1 |
 
@@ -157,20 +165,20 @@ Thresholds: price < 300,000 or > 150,000,000 PKR; mileage < 100 or > 500,000 km;
 
 **Examples (first 15)**
 
-| listing_id | make | model | model_year | mileage_km | price_pkr | city | quality_flags |
-|---|---|---|---|---|---|---|---|
-| 12227963 | Toyota | Corolla | 2,005 | 999,998 | 1,400,000 | Islamabad | mileage_above_max |
-| 12227613 | Toyota | Corolla | 2,013 | 1 | 3,100,000 | Peshawar | mileage_below_min |
-| 12227486 | Toyota | Corolla | 2,009 | 1,000,000 | 2,400,000 | Karachi | mileage_above_max |
-| 12227279 | Toyota | Corolla | 2,006 | 595,603 | 1,800,000 | Rawalpindi | mileage_above_max |
-| 12227226 | Toyota | Corolla | 2,022 | 1 | 6,500,000 | Islamabad | mileage_below_min |
-| 12226124 | Toyota | Corolla | 2,004 | 560,000 | 2,200,000 | Sargodha | mileage_above_max |
-| 12213424 | Toyota | Corolla | 2,026 | 2 | 8,225,000 | Karachi | mileage_below_min |
-| 12227934 | Honda | Civic | 2,000 | 30,000 | 1,670,000 | Islamabad | possible_repost |
-| 12227793 | Honda | Civic | 2,003 | 1 | 1,925,000 | Lahore | mileage_below_min |
-| 12227651 | Honda | Civic | 2,000 | 30,000 | 1,670,000 | Islamabad | possible_repost |
-| 12226585 | Honda | Civic | 1,996 | 1 | 1,100,000 | Sumandari | mileage_below_min |
-| 12225727 | Honda | Civic | 2,011 | 1 | 2,300,000 | Bahawalpur | mileage_below_min |
-| 12225368 | Honda | Civic | 2,022 | 620,000 | 6,550,000 | Hyderabad | mileage_above_max |
-| 12228227 | Honda | City | 2,016 | 94,000 | 3,200,000 | Sargodha | possible_repost |
-| 12228131 | Honda | City | 2,016 | 94,000 | 3,200,000 | Sargodha | possible_repost |
+| listing_id | make | model | model_year | mileage_km | price_pkr | city | quality_flags | repost_of |
+|---|---|---|---|---|---|---|---|---|
+| 12227963 | Toyota | Corolla | 2005 | 999,998 | 1,400,000 | Islamabad | mileage_above_max |  |
+| 12227613 | Toyota | Corolla | 2013 | 1 | 3,100,000 | Peshawar | mileage_below_min |  |
+| 12227486 | Toyota | Corolla | 2009 | 1,000,000 | 2,400,000 | Karachi | mileage_above_max |  |
+| 12227279 | Toyota | Corolla | 2006 | 595,603 | 1,800,000 | Rawalpindi | mileage_above_max |  |
+| 12227226 | Toyota | Corolla | 2022 | 1 | 6,500,000 | Islamabad | mileage_below_min |  |
+| 12226124 | Toyota | Corolla | 2004 | 560,000 | 2,200,000 | Sargodha | mileage_above_max |  |
+| 12213424 | Toyota | Corolla | 2026 | 2 | 8,225,000 | Karachi | mileage_below_min |  |
+| 12227793 | Honda | Civic | 2003 | 1 | 1,925,000 | Lahore | mileage_below_min |  |
+| 12226585 | Honda | Civic | 1996 | 1 | 1,100,000 | Sumandari | mileage_below_min |  |
+| 12225727 | Honda | Civic | 2011 | 1 | 2,300,000 | Bahawalpur | mileage_below_min |  |
+| 12225368 | Honda | Civic | 2022 | 620,000 | 6,550,000 | Hyderabad | mileage_above_max |  |
+| 12226282 | Honda | City | 2018 | 1 | 3,990,000 | Rawalpindi | mileage_below_min |  |
+| 12226285 | Honda | City | 2006 | 1 | 1,900,000 | Sahiwal | mileage_below_min |  |
+| 12225856 | Honda | City | 2025 | 1 | 4,680,000 | Lahore | mileage_below_min |  |
+| 12221023 | Honda | City | 2006 | 1 | 1,940,000 | Lahore | mileage_below_min |  |

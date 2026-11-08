@@ -105,6 +105,23 @@ class StateDB:
         self.conn.commit()
         return cur.rowcount == 1
 
+    def snapshot_info(self, snapshot_id: str) -> sqlite3.Row | None:
+        return self.conn.execute("SELECT * FROM snapshots WHERE snapshot_id = ?", (snapshot_id,)).fetchone()
+
+    def latest_unfinished(self) -> sqlite3.Row | None:
+        """The most recent snapshot that was started but never finished."""
+        return self.conn.execute(
+            "SELECT * FROM snapshots WHERE finished_at IS NULL ORDER BY snapshot_id DESC LIMIT 1").fetchone()
+
+    def listing_ids_downloaded(self, exclude_snapshot: str | None = None) -> set[str]:
+        """Every listing id already downloaded in any OTHER snapshot.
+        Used by only_new_ads so a weekly run skips ads it already has."""
+        rows = self.conn.execute(
+            """SELECT DISTINCT json_extract(meta, '$.listing_id') FROM fetch_state
+               WHERE kind = 'listing' AND status = 'done' AND snapshot_id != ?""",
+            (exclude_snapshot or "",))
+        return {r[0] for r in rows if r[0]}
+
     def finish_snapshot(self, snapshot_id: str) -> None:
         self.conn.execute("UPDATE snapshots SET finished_at = ? WHERE snapshot_id = ?", (utc_now_iso(), snapshot_id))
         self.conn.commit()

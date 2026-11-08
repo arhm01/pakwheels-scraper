@@ -4,7 +4,9 @@
     python -m scraper fetch --max-per-model 2      # tiny test run
     python -m scraper fetch --snapshot-id 20261108T165012Z   # resume a snapshot
     python -m scraper fetch --new-prices-only --snapshot-id ID   # only new-car pricelists
-    python -m scraper parse                        # raw files -> listings + new_prices .parquet/.csv
+    python -m scraper parse                        # raw files -> listings, price_history, new_prices
+    python -m scraper run                          # the weekly job: fetch + parse + report + health check
+    python -m scraper schedule install             # run it every Sunday 22:00 (macOS launchd)
     python -m scraper prune --snapshot-id ID       # after editing the model list mid-snapshot
     python -m scraper report                       # parquet -> reports/quality_report.md
     python -m scraper status                       # progress of every snapshot
@@ -35,6 +37,15 @@ def main(argv: list[str] | None = None) -> int:
 
     p = sub.add_parser("parse", help="stage 2: raw pages -> data/processed/listings + new_prices .parquet")
     p.add_argument("--snapshot-id", action="append", help="only these snapshots (repeatable); default all")
+    p.add_argument("--no-cache", action="store_true", help="re-parse every snapshot from raw pages")
+
+    r = sub.add_parser("run", help="weekly job: fetch (new or resume) -> parse -> report -> health check")
+    r.add_argument("--dry-run", action="store_true", help="only decide new vs resume and write logs/last_run.json")
+
+    sc = sub.add_parser("schedule", help="weekly runs via macOS launchd")
+    sc.add_argument("action", choices=["install", "remove", "status", "test"])
+    sc.add_argument("--day", default="sun", choices=["sun", "mon", "tue", "wed", "thu", "fri", "sat"])
+    sc.add_argument("--at", default="22:00", help="local time, HH:MM (default 22:00)")
 
     pr = sub.add_parser("prune", help="drop not-yet-downloaded listings of models no longer in config.yaml")
     pr.add_argument("--snapshot-id", required=True)
@@ -70,10 +81,31 @@ def main(argv: list[str] | None = None) -> int:
                 return 1
 
         elif args.command == "parse":
-            from scraper.pipeline import build_dataset, build_new_prices, write_outputs
-            df = build_dataset(cfg, state, args.snapshot_id)
+            from scraper.pipeline import build_dataset, build_new_prices, build_price_history, write_outputs
+            use_cache = not args.no_cache
+            df = build_dataset(cfg, state, args.snapshot_id, use_cache=use_cache)
             write_outputs(cfg, df)
+            write_outputs(cfg, build_price_history(cfg, state, df, args.snapshot_id, use_cache=use_cache),
+                          name="price_history")
             write_outputs(cfg, build_new_prices(cfg, state, args.snapshot_id), name="new_prices")
+
+        elif args.command == "run":
+            from scraper.runner import run_weekly
+            return run_weekly(cfg, state, dry_run=args.dry_run)
+
+        elif args.command == "schedule":
+            from scraper import schedule
+            if sys.platform != "darwin":
+                log.error("schedule uses macOS launchd; on Linux add `python -m scraper run` to cron instead")
+                return 2
+            if args.action == "install":
+                print(schedule.install(cfg, args.day, args.at))
+            elif args.action == "remove":
+                print(schedule.remove())
+            elif args.action == "status":
+                print(schedule.status(cfg))
+            else:
+                print(schedule.test(cfg))
 
         elif args.command == "prune":
             # Same scope strings the fetcher writes: "make/model" or "make/model/city".

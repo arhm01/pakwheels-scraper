@@ -235,21 +235,26 @@ def test_adaptive_throttle(cfg, monkeypatch):
 
 
 def test_quality_flags():
+    t = lambda d: pd.Timestamp(f"2026-11-{d:02d}", tz="UTC")
     df = pd.DataFrame({
-        "snapshot_id": ["s"] * 4, "make": ["Suzuki"] * 4, "model": ["Mehran"] * 4,
-        "model_year": pd.array([2015, 2015, 2031, None], dtype="Int64"),
-        "mileage_km": pd.array([80_000, 80_000, 50, None], dtype="Int64"),
-        "price_pkr": pd.array([900_000, 900_000, 100_000, 1_000_000], dtype="Int64"),
-        "city": ["Lahore"] * 4,
-        "jsonld_found": [True, True, True, False],
-        "scraped_at": pd.Timestamp("2026-11-08", tz="UTC"),
+        "listing_id": ["a", "b", "c", "d", "a", "e", "f"],
+        "snapshot_id": ["s1", "s2", "s1", "s1", "s2", "s1", "s1"],
+        "make": ["Suzuki"] * 7, "model": ["Mehran"] * 7, "variant": ["VX"] * 7,
+        "model_year": pd.array([2015, 2015, 2031, None, 2015, 2010, 2010], dtype="Int64"),
+        "mileage_km": pd.array([80_000, 80_000, 50, 70_000, 80_000, 1, 1], dtype="Int64"),
+        "price_pkr": pd.array([900_000, 850_000, 100_000, 1_000_000, 880_000, 700_000, 650_000], dtype="Int64"),
+        "color": ["White"] * 7, "registered_city": ["Lahore"] * 7, "city": ["Lahore"] * 7,
+        "scraped_at": [t(1), t(8), t(1), t(1), t(8), t(1), t(1)],
     })
-    flags = add_quality_flags(df, {})["quality_flags"].tolist()
-    assert flags[0] == flags[1] == "possible_repost"
+    out = add_quality_flags(df, {})
+    flags, repost_of = out["quality_flags"].tolist(), out["repost_of"].tolist()
+    # b is the same car as a, re-listed a week later at a lower price.
+    assert flags[1] == "possible_repost" and repost_of[1] == "a"
+    assert pd.isna(flags[0]) and pd.isna(repost_of[0])      # the first one seen is the original
+    assert pd.isna(repost_of[4])                           # same ad id in a later snapshot: not a repost
     assert set(flags[2].split(";")) == {"price_below_min", "mileage_below_min", "year_in_future"}
-    # No JSON-LD alone is fine (HTML fallback); a missing core field is flagged,
-    # and missing mileage alone is not.
     assert flags[3] == "missing_core_fields"
+    assert pd.isna(repost_of[5]) and pd.isna(repost_of[6])  # "1 km" placeholders never match
 
 
 def test_new_prices_only_skips_used_listings(cfg):

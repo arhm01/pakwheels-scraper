@@ -63,8 +63,23 @@ cities: []
 max_listings_per_model: 300
 
 # Safety limit on result pages walked per search (one search = model + seller type).
-# ~25 new ads per page, so 20 pages is plenty for a 300-ad cap.
-max_pages_per_search: 20
+# ~21 regular ads per page. 30 leaves room for runs where many ads near the
+# top were already collected last week (see only_new_ads) and are skipped.
+max_pages_per_search: 30
+
+# Collect only ads we have NEVER downloaded before (in any earlier snapshot)?
+#   true  -> each run adds up to max_listings_per_model NEW ads per model, so
+#            every ad appears once in listings.parquet. Ads seen before are
+#            skipped (they still get a price observation in price_history,
+#            for free, from the results page). Recommended for weekly runs.
+#   false -> every run is an independent snapshot of the market; the same ad
+#            can appear in many snapshots (dedupe on listing_id yourself).
+only_new_ads: true
+
+# `python -m scraper run` resumes an unfinished snapshot (e.g. blocked or
+# interrupted) if it started less than this many hours ago; otherwise it
+# starts a new one, so one snapshot never mixes data from different weeks.
+resume_within_hours: 48
 
 # Skip featured (paid) ads during discovery?
 # Every results page starts with ~12 featured ads, so without this the sample
