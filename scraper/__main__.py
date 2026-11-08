@@ -3,7 +3,8 @@
     python -m scraper fetch                        # new snapshot, full config limits
     python -m scraper fetch --max-per-model 2      # tiny test run
     python -m scraper fetch --snapshot-id 20261108T165012Z   # resume a snapshot
-    python -m scraper parse                        # raw files -> listings.parquet/.csv
+    python -m scraper fetch --new-prices-only --snapshot-id ID   # only new-car pricelists
+    python -m scraper parse                        # raw files -> listings + new_prices .parquet/.csv
     python -m scraper prune --snapshot-id ID       # after editing the model list mid-snapshot
     python -m scraper report                       # parquet -> reports/quality_report.md
     python -m scraper status                       # progress of every snapshot
@@ -29,8 +30,10 @@ def main(argv: list[str] | None = None) -> int:
     f.add_argument("--snapshot-id", help="resume this snapshot instead of starting a new one")
     f.add_argument("--max-per-model", type=int, help="override max_listings_per_model (e.g. 2 for a test)")
     f.add_argument("--models", help="comma-separated model slugs to include, e.g. corolla,civic")
+    f.add_argument("--new-prices-only", action="store_true",
+                   help="only fetch the new-car pricelist pages (one per brand), skip used listings")
 
-    p = sub.add_parser("parse", help="stage 2: raw pages -> data/processed/listings.parquet")
+    p = sub.add_parser("parse", help="stage 2: raw pages -> data/processed/listings + new_prices .parquet")
     p.add_argument("--snapshot-id", action="append", help="only these snapshots (repeatable); default all")
 
     pr = sub.add_parser("prune", help="drop not-yet-downloaded listings of models no longer in config.yaml")
@@ -60,15 +63,17 @@ def main(argv: list[str] | None = None) -> int:
             cap = args.max_per_model or cfg.max_listings_per_model
             try:
                 with single_instance_lock(cfg.data_dir / "fetch.lock"):
-                    Fetcher(cfg, args.snapshot_id or new_snapshot_id(), state).run(targets, cap)
+                    Fetcher(cfg, args.snapshot_id or new_snapshot_id(), state).run(
+                        targets, cap, used=not args.new_prices_only)
             except AlreadyRunningError as e:
                 log.error("%s. Wait for it to finish (or stop it) before starting another.", e)
                 return 1
 
         elif args.command == "parse":
-            from scraper.pipeline import build_dataset, write_outputs
+            from scraper.pipeline import build_dataset, build_new_prices, write_outputs
             df = build_dataset(cfg, state, args.snapshot_id)
             write_outputs(cfg, df)
+            write_outputs(cfg, build_new_prices(cfg, state, args.snapshot_id), name="new_prices")
 
         elif args.command == "prune":
             # Same scope strings the fetcher writes: "make/model" or "make/model/city".

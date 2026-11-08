@@ -38,7 +38,8 @@ Snapshot `20261108T170812Z` (8–9 November 2026):
 | | |
 |---|---|
 | Listings | **7,361** across **30 models** (one row per ad) |
-| Requests made | ~8,040 (681 search pages + 7,361 ad pages), 0 failures, 0 blocks |
+| New-car prices | **87 current variants** for the 30 models (plus 62 for other models on the same brand pages) |
+| Requests made | ~8,050 (681 search pages + 7,361 ad pages + 12 brand pricelists), 0 failures, 0 blocks |
 | Models at the 300 cap | 17. The other 13 had fewer regular ads on the whole site (88–285). |
 | Seller mix | 89% private, 11% dealer |
 | Price range | PKR 320,000 – 89,000,000 (median 5.6M) |
@@ -72,6 +73,35 @@ Output files:
   missing values stay missing rather than becoming `0` or `""`.
 - `data/processed/listings.csv`: the same data for Excel and Google Sheets. It is UTF-8 with a BOM, so Excel
   shows Urdu text correctly.
+- `data/processed/new_prices.parquet` / `.csv`: today's new-car prices (next section).
+
+### New-car prices (`new_prices.parquet`)
+
+The reference point for depreciation: today's **ex-factory price** for every variant still sold new, from
+PakWheels' official pricelist (one page per brand, e.g. `/new-cars/pricelist/toyota`). The pages are fetched in
+the same snapshot as the used ads, so both prices carry the same date. One row per variant:
+
+| Column | Meaning |
+|---|---|
+| `source`, `snapshot_id`, `scraped_at` | Same as in `listings` |
+| `search_label` | **Join key**: equals `listings.search_label` (e.g. "Toyota Corolla"). Null for models not in `config.yaml`. |
+| `in_config` | `True` for the 30 tracked models. The brand pages also list others (e.g. Toyota Hiace), which are kept with `False`. |
+| `make_slug`, `model_slug`, `version_slug` | PakWheels' URL slugs |
+| `model_name` | As on the page, e.g. "Mercedes Benz C Class". This matches the listings' `make` + " " + `model`. |
+| `pricelist_year` | The model year the pricelist is for (2026) |
+| `version_name`, `variant` | "Toyota Corolla Altis X Manual 1.6", or the same with the make and model removed ("Altis X Manual 1.6") |
+| `price_raw`, `price_pkr` | "PKR 6,099,000" → 6099000 |
+| `price_updated_raw`, `price_updated_date` | "Last Updated: 15-10-2026". Missing for 18 of the 87 tracked variants. |
+| `url` | The variant's page on PakWheels |
+
+Joining it to the used ads in pandas:
+
+```python
+used = pd.read_parquet("data/processed/listings.parquet")
+new = pd.read_parquet("data/processed/new_prices.parquet").query("in_config")
+new_range = new.groupby("search_label")["price_pkr"].agg(new_min="min", new_max="max")
+df = used.merge(new_range, on="search_label")       # every used ad + its model's new-price range
+```
 
 ### Deliberately NOT collected
 
@@ -108,6 +138,13 @@ Downloads search pages and ad pages and saves them, gzipped, to `data/raw/`.
 
 ```bash
 .venv/bin/python -m scraper fetch --max-per-model 2 --models corolla
+```
+
+Every fetch first downloads the new-car pricelist of each brand in the config (12 pages for the current
+30 models), then the used ads. To get **only** the new prices, e.g. to add them to an existing snapshot:
+
+```bash
+.venv/bin/python -m scraper fetch --new-prices-only --snapshot-id 20261108T170812Z
 ```
 
 That tiny test run takes under a minute. The full run (30 models × 300 ads) is about **8,000 requests, roughly
@@ -168,7 +205,7 @@ Logs go to the console and to `logs/scraper.log`, with counts at each step.
 
 ### Stage 1: fetch
 
-For each model in `config.yaml`:
+First, one new-car pricelist page per brand (cheap: 12 requests). Then, for each model in `config.yaml`:
 
 1. **Read the counts.** Page 1 of the unfiltered search shows how many ads are from private sellers and
    from dealers (e.g. Corolla: 8,550 vs 808).
@@ -353,9 +390,23 @@ Read these before drawing conclusions from the data.
   low mileage are mostly new cars being resold, often *above* the factory price to skip the dealer waiting
   list (locally called "own money" or "premium"). That is interesting in itself, but it isn't depreciation.
 - **Treat older "1 km" ads as unknown mileage.** Placeholders on 10-year-old cars are not real readings.
-- **Compare like with like.** Compare used prices against today's new price only for the current
-  generation (or match on `variant`). Current variants and ex-factory prices are listed in
-  [`docs/model_selection.md`](docs/model_selection.md). The Mercedes C-Class new price there looks stale.
+- **"% of today's new price" is not "% of what the owner paid".** New-car prices in Pakistan have risen
+  steeply (rupee devaluation, taxes), so a 2019 car is compared with a 2026 sticker price. A 2019 Corolla
+  asking 77% of today's cheapest new Corolla has lost far *more* than 23% in real terms. Read the ratio as
+  "value relative to replacement cost". To measure loss against the original purchase price you'd need
+  historical new prices, which this project doesn't collect.
+- **Match the variant, not just the model.** The top variant of a model can cost much more than the
+  base one: Corolla +27%, Fortuner +65%, E-Class +76% (PKR 57.5M vs 101.5M). Comparing every used ad with the *cheapest* new variant makes cars look like they gain
+  value. The median 2026 Corolla asks 128% of the base Altis X Manual, partly because most ads are higher
+  trims. Variant names don't match exactly between the two sources ("Altis X Automatic 1.6" in used ads vs
+  "Altis 1.6 X CVT-i" on the pricelist), so you'll need a small manual mapping or fuzzy matching.
+- **Compare like with like.** Only the current generation has a meaningful new price. Prado, Land Cruiser
+  and Mercedes used ads are mostly older imported generations.
+- **Ex-factory ≠ on-road.** The pricelist shows the ex-factory price. Buyers also pay registration, taxes
+  and freight, and often a dealer "premium". So a used car's true discount against new is larger than the
+  ratio suggests.
+- **Check the price dates.** `price_updated_date` is missing for 18 of the 87 tracked variants. The
+  Mercedes C-Class price (PKR 6.8M, undated) is almost certainly stale, so leave it out.
 - **Use medians, not means.** Prices are right-skewed, and a few typos can drag a mean a long way.
 - **Mind the body types.** Suzuki Every is a microvan and Toyota Hilux is a pickup. Drop them if you want
   "cars" only.
@@ -368,16 +419,18 @@ Read these before drawing conclusions from the data.
 .venv/bin/python -m pytest
 ```
 
-122 tests run in about 3 seconds, with no network. They cover:
+133 tests run in about 3 seconds, with no network. They cover:
 
 - **cleaning functions:** prices in lacs, crore and compound forms; mileage in km and miles; engine size;
   relative and absolute dates; contact-info stripping; registered city.
-- **search-page and ad-page parsing:** against 13 real saved pages, including private, dealer, managed,
-  inspected, imported, expired, "Call for price" and an ad that expired mid-run.
+- **search-page, ad-page and pricelist parsing:** against 15 real saved pages, including private, dealer,
+  managed, inspected, imported, expired, "Call for price", an ad that expired mid-run, and two brand
+  pricelists (one with a multi-word make and an undated price).
 - **the fetcher:** run with a fake HTTP client, covering quota split, featured skipping, the empty-page stop,
   the top-up, resuming without new requests, failed pages being recorded, the run lock, and the adaptive
   slow-down.
-- **the full pipeline and quality flags,** end to end.
+- **the full pipeline** (listings and new prices) **and quality flags,** end to end, plus the one-time
+  upgrade of state databases created before pricelists existed.
 
 ---
 
@@ -394,8 +447,9 @@ pakwheels-scraper/
 │   ├── state.py             # SQLite state table (resumability)
 │   ├── parse_search.py      # results page -> ad cards
 │   ├── parse_listing.py     # ad page -> one dict of fields
+│   ├── parse_pricelist.py   # brand pricelist -> one dict per new-car variant
 │   ├── cleaning.py          # text -> numbers/dates (unit-tested)
-│   ├── pipeline.py          # stage 2: raw pages -> DataFrame -> Parquet/CSV
+│   ├── pipeline.py          # stage 2: raw pages -> listings + new_prices (Parquet/CSV)
 │   ├── quality.py           # flags + quality_report.md
 │   └── logging_setup.py
 ├── tests/                   # pytest; fixtures/ = saved real pages (gzipped)
@@ -405,8 +459,8 @@ pakwheels-scraper/
 ├── reports/
 │   └── quality_report.md    # generated by `python -m scraper report`
 └── data/  logs/             # created at run time, git-ignored, never committed
-    ├── raw/pakwheels/<snapshot_id>/{search,listings}/*.html.gz
-    ├── processed/listings.parquet, listings.csv
+    ├── raw/pakwheels/<snapshot_id>/{search,listings,pricelist}/*.html.gz
+    ├── processed/listings.parquet/.csv, new_prices.parquet/.csv
     └── state.sqlite
 ```
 

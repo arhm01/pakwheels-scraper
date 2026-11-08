@@ -361,18 +361,35 @@ class Fetcher:
                 log.info("listings: %d/%d done (%d requests so far)", i, len(todo), self.client.requests_made)
 
     # --- whole run ---------------------------------------------------------
-    def run(self, targets: list[ModelTarget], cap: int) -> Counter:
+    # --- new-car prices ----------------------------------------------------
+    def fetch_pricelists(self, targets: list[ModelTarget]) -> None:
+        """One pricelist page per brand (e.g. /new-cars/pricelist/toyota).
+
+        Cheap (~16 requests for 30 models) and stored in the same snapshot as
+        the used listings, so new and used prices carry the same date.
+        """
+        makes = list(dict.fromkeys(t.make for t in targets))   # unique, in config order
+        for make in makes:
+            url = f"{self.cfg.base_url}/new-cars/pricelist/{make}"
+            if self.get_page(url, "pricelist", f"pricelist/{make}.html.gz", {"make": make}) is None:
+                log.warning("[%s] pricelist page failed; new prices for this brand will be missing", make)
+        log.info("pricelists: %d brands", len(makes))
+
+    def run(self, targets: list[ModelTarget], cap: int, used: bool = True) -> Counter:
+        """used=False -> only the new-car pricelists (`fetch --new-prices-only`)."""
         resumed = not self.state.start_snapshot(self.snapshot_id, {
             "cap_per_model": cap, "models": [asdict(t) for t in targets],
             "cities": self.cfg.cities, "seller_split": self.cfg.seller_split,
         })
         log.info("%s snapshot %s", "RESUMING" if resumed else "starting", self.snapshot_id)
         try:
-            for target in targets:
-                for city in (self.cfg.cities or [None]):
-                    self.discover(target, city, cap)
-            self.fetch_listings()
-            self.state.finish_snapshot(self.snapshot_id)
+            self.fetch_pricelists(targets)
+            if used:
+                for target in targets:
+                    for city in (self.cfg.cities or [None]):
+                        self.discover(target, city, cap)
+                self.fetch_listings()
+                self.state.finish_snapshot(self.snapshot_id)
         except BlockedError as e:
             log.error("%s. Progress is saved; resume later with --snapshot-id %s", e, self.snapshot_id)
         except KeyboardInterrupt:

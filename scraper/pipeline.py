@@ -3,9 +3,10 @@
 Reads ONLY local files + the state DB, never the network. So when you find a
 parsing bug, fix the parser and re-run this stage in seconds.
 
-Output: data/processed/listings.parquet (+ listings.csv), one row per
-(source, snapshot_id, listing_id). Rows from every snapshot go in the same
-file, so you can compare weeks with a simple groupby on snapshot_id.
+Outputs (rows from every snapshot go in the same file, so you can compare
+runs with a simple groupby on snapshot_id):
+  data/processed/listings.parquet   (+ .csv) one row per (source, snapshot_id, listing_id)
+  data/processed/new_prices.parquet (+ .csv) one row per (source, snapshot_id, make, model, version)
 """
 
 from __future__ import annotations
@@ -21,6 +22,7 @@ import pandas as pd
 from scraper.cleaning import derive_price_flag, parse_listing_date
 from scraper.config import Config
 from scraper.parse_listing import parse_listing_page
+from scraper.parse_pricelist import parse_pricelist_page
 from scraper.parse_search import listing_id_from_url, parse_search_page
 from scraper.quality import add_quality_flags
 from scraper.state import StateDB
@@ -169,10 +171,57 @@ def _log_missing(df: pd.DataFrame) -> None:
                  ", ".join(f"{k}={v}%" for k, v in missing.items()))
 
 
-def write_outputs(cfg: Config, df: pd.DataFrame) -> tuple:
+NEW_PRICE_COLUMNS = [
+    "source", "snapshot_id", "scraped_at",
+    # join keys: search_label matches listings.search_label for the configured models
+    "search_label", "in_config", "make_slug", "model_slug", "version_slug",
+    "model_name", "pricelist_year", "version_name", "variant",
+    "price_raw", "price_pkr", "price_updated_raw", "price_updated_date", "url",
+]
+
+
+def build_new_prices(cfg: Config, state: StateDB, snapshot_ids: list[str] | None = None) -> pd.DataFrame:
+    """Saved pricelist pages -> one row per variant currently sold new.
+
+    The brand pages also list models we don't track (e.g. Toyota Hiace).
+    They are kept, with in_config=False, because they cost nothing extra
+    and may be useful later. Filter on in_config to get only the 30 models.
+    """
+    labels = {(t.make, t.model): t.label for t in cfg.models}
+    records: list[dict] = []
+    for snapshot_id in snapshot_ids or state.snapshot_ids():
+        for row in state.rows(snapshot_id, kind="pricelist"):
+            scraped_at = datetime.fromisoformat(row["fetched_at"])
+            for r in parse_pricelist_page(_read_gz(cfg, row["file_path"])):
+                label = labels.get((r["make_slug"], r["model_slug"]))
+                records.append({**r, "source": cfg.source, "snapshot_id": snapshot_id,
+                                "scraped_at": scraped_at, "search_label": label,
+                                "in_config": label is not None})
+
+    df = pd.DataFrame.from_records(records, columns=NEW_PRICE_COLUMNS)
+    df = df.drop_duplicates(subset=["source", "snapshot_id", "make_slug", "model_slug", "version_slug"],
+                            keep="last")
+    for col in ("price_pkr", "pricelist_year"):
+        df[col] = pd.to_numeric(df[col], errors="coerce").astype("Int64")
+    df["in_config"] = df["in_config"].astype("boolean")
+    df["scraped_at"] = pd.to_datetime(df["scraped_at"], utc=True)
+    df["price_updated_date"] = pd.to_datetime(df["price_updated_date"]).dt.date
+    df = df.reset_index(drop=True)
+
+    tracked = df[df["in_config"]]
+    missing = sorted({t.label for t in cfg.models} - set(tracked["search_label"]))
+    log.info("new prices: %d variants (%d for the %d configured models)",
+             len(df), len(tracked), len(cfg.models))
+    if missing and len(df):
+        log.warning("configured models with NO new price (not on their brand's pricelist): %s",
+                    ", ".join(missing))
+    return df
+
+
+def write_outputs(cfg: Config, df: pd.DataFrame, name: str = "listings") -> tuple:
     cfg.processed_dir.mkdir(parents=True, exist_ok=True)
-    parquet = cfg.processed_dir / "listings.parquet"
-    csv = cfg.processed_dir / "listings.csv"
+    parquet = cfg.processed_dir / f"{name}.parquet"
+    csv = cfg.processed_dir / f"{name}.csv"
     # Parquet keeps the types (Int64, dates, booleans); CSV is for quick looks
     # in Excel/Sheets. utf-8-sig adds a BOM so Excel shows Urdu text correctly.
     df.to_parquet(parquet, index=False)

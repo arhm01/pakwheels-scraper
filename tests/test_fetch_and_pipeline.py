@@ -21,7 +21,7 @@ from scraper.fetch import (
     search_url,
     single_instance_lock,
 )
-from scraper.pipeline import COLUMNS, build_dataset, write_outputs
+from scraper.pipeline import COLUMNS, NEW_PRICE_COLUMNS, build_dataset, build_new_prices, write_outputs
 from scraper.quality import add_quality_flags, write_report
 from scraper.state import StateDB
 from tests.conftest import load_fixture
@@ -96,6 +96,7 @@ PAGES = {
     f"{BASE}/used-cars/search/-/mk_toyota/md_corolla/seller_2/": "search_corolla_dealers_p1",
     f"{BASE}/used-cars/toyota-corolla-2018-for-sale-in-karachi-12219231": "ad_individual_corolla_12219231",
     f"{BASE}/used-cars/toyota-corolla-2005-for-sale-in-islamabad-12095027": "ad_dealer_corolla_12095027",
+    f"{BASE}/new-cars/pricelist/toyota": "pricelist_toyota",
 }
 
 
@@ -153,7 +154,7 @@ def test_fetch_queues_and_saves_pages(cfg):
     client = FakeClient(PAGES)
     state = run_fetch(cfg, client)
     summary = state.summary("20261108T100000Z")
-    assert summary == {"search/done": 3, "listing/done": 2}
+    assert summary == {"search/done": 3, "listing/done": 2, "pricelist/done": 1}
     raw = cfg.raw_dir / "20261108T100000Z"
     assert (raw / "listings" / "12219231.html.gz").exists()
     assert (raw / "search" / "toyota_corolla_dealer_p1.html.gz").exists()
@@ -249,3 +250,47 @@ def test_quality_flags():
     # No JSON-LD alone is fine (HTML fallback); a missing core field is flagged,
     # and missing mileage alone is not.
     assert flags[3] == "missing_core_fields"
+
+
+def test_new_prices_only_skips_used_listings(cfg):
+    client = FakeClient(PAGES)
+    state = StateDB(cfg.state_db)
+    Fetcher(cfg, "20261108T100000Z", state, client=client).run([COROLLA], cap=2, used=False)
+    assert client.urls_requested == [f"{BASE}/new-cars/pricelist/toyota"]
+
+
+def test_build_new_prices(cfg):
+    state = run_fetch(cfg, FakeClient(PAGES))
+    df = build_new_prices(cfg, state)
+    assert list(df.columns) == NEW_PRICE_COLUMNS
+    assert len(df) == 35
+    tracked = df[df["in_config"]]
+    # 7 of the page's 9 Toyota models are in config.yaml; Hiace and Coaster
+    # (vans/buses) are kept but marked in_config=False.
+    assert len(set(tracked["search_label"])) == 7 and len(tracked) == 30
+    assert not df.loc[df["model_slug"].isin(["hiace", "coaster"]), "in_config"].any()
+    assert tracked.loc[tracked["model_slug"] == "corolla", "search_label"].eq("Toyota Corolla").all()
+    assert df["price_pkr"].dtype == "Int64"
+    parquet, _ = write_outputs(cfg, df, name="new_prices")
+    assert parquet.name == "new_prices.parquet" and len(pd.read_parquet(parquet)) == 35
+
+
+def test_old_state_db_is_migrated(tmp_path):
+    """A database made before 'pricelist' existed is upgraded without losing rows."""
+    import sqlite3
+    path = tmp_path / "state.sqlite"
+    old = sqlite3.connect(path)
+    old.executescript("""
+        CREATE TABLE fetch_state (snapshot_id TEXT NOT NULL, url TEXT NOT NULL,
+            kind TEXT NOT NULL CHECK (kind IN ('search', 'listing')),
+            status TEXT NOT NULL DEFAULT 'pending' CHECK (status IN ('pending', 'done', 'failed')),
+            http_code INTEGER, fetched_at TEXT, file_path TEXT, final_url TEXT,
+            attempts INTEGER NOT NULL DEFAULT 0, error TEXT, meta TEXT,
+            PRIMARY KEY (snapshot_id, url));
+        INSERT INTO fetch_state (snapshot_id, url, kind, status) VALUES ('s', 'u1', 'listing', 'done');
+    """)
+    old.commit()
+    old.close()
+    state = StateDB(path)
+    assert state.get("s", "u1")["status"] == "done"                 # old row kept
+    assert state.add_url("s", "u2", "pricelist") is True              # new kind allowed

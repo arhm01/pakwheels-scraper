@@ -23,18 +23,20 @@ import sqlite3
 from datetime import datetime, timezone
 from pathlib import Path
 
-SCHEMA = """
+SNAPSHOTS_TABLE = """
 CREATE TABLE IF NOT EXISTS snapshots (
     snapshot_id  TEXT PRIMARY KEY,
     started_at   TEXT NOT NULL,           -- ISO-8601 UTC
     finished_at  TEXT,
     settings     TEXT                     -- JSON summary of the config used
 );
+"""
 
+FETCH_STATE_TABLE = """
 CREATE TABLE IF NOT EXISTS fetch_state (
     snapshot_id  TEXT NOT NULL,
     url          TEXT NOT NULL,
-    kind         TEXT NOT NULL CHECK (kind IN ('search', 'listing')),
+    kind         TEXT NOT NULL CHECK (kind IN ('search', 'listing', 'pricelist')),
     status       TEXT NOT NULL DEFAULT 'pending'
                  CHECK (status IN ('pending', 'done', 'failed')),
     http_code    INTEGER,
@@ -46,8 +48,11 @@ CREATE TABLE IF NOT EXISTS fetch_state (
     meta         TEXT,                    -- JSON: model, seller type, page number...
     PRIMARY KEY (snapshot_id, url)
 );
-CREATE INDEX IF NOT EXISTS ix_state_kind ON fetch_state (snapshot_id, kind, status);
 """
+
+FETCH_STATE_INDEX = "CREATE INDEX IF NOT EXISTS ix_state_kind ON fetch_state (snapshot_id, kind, status);"
+
+SCHEMA = SNAPSHOTS_TABLE + FETCH_STATE_TABLE + FETCH_STATE_INDEX
 
 
 def utc_now_iso() -> str:
@@ -60,6 +65,32 @@ class StateDB:
         self.conn = sqlite3.connect(path)
         self.conn.row_factory = sqlite3.Row      # rows behave like dicts: row["url"]
         self.conn.executescript(SCHEMA)
+        self._migrate()
+
+    def _migrate(self) -> None:
+        """Bring databases created by older versions up to date.
+
+        SQLite can't edit a CHECK constraint in place, so allowing the new
+        'pricelist' kind means rebuilding the table: rename the old one,
+        create the new one, copy every row, drop the old one. It runs in one
+        explicit transaction, so a crash halfway leaves the old table as it was.
+        """
+        sql = self.conn.execute(
+            "SELECT sql FROM sqlite_master WHERE type='table' AND name='fetch_state'").fetchone()[0]
+        if "'pricelist'" in sql:
+            return
+        self.conn.execute("BEGIN")
+        try:
+            self.conn.execute("ALTER TABLE fetch_state RENAME TO fetch_state_old")
+            self.conn.execute("DROP INDEX IF EXISTS ix_state_kind")
+            self.conn.execute(FETCH_STATE_TABLE)
+            self.conn.execute("INSERT INTO fetch_state SELECT * FROM fetch_state_old")
+            self.conn.execute("DROP TABLE fetch_state_old")
+            self.conn.execute(FETCH_STATE_INDEX)
+            self.conn.execute("COMMIT")
+        except Exception:
+            self.conn.execute("ROLLBACK")
+            raise
 
     def close(self) -> None:
         self.conn.close()
