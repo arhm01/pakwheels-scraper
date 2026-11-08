@@ -13,18 +13,43 @@ base_url: https://www.pakwheels.com
 #   https://www.pakwheels.com/used-cars/search/-/mk_<make>/md_<model>/
 # To find a slug: search the model on pakwheels.com and copy it from the URL.
 # `label` is just a human-readable name for logs and reports.
+#
+# This list = the 30 most-listed models that are CURRENTLY SOLD NEW in
+# Pakistan (on PakWheels' official new-car pricelist), ranked by number of
+# used listings on 2026-11-08. How it was chosen: docs/model_selection.md.
+# Order matters a little: models are crawled top to bottom.
 # -----------------------------------------------------------------------------
 models:
-  - { make: toyota, model: corolla,  label: Toyota Corolla }
-  - { make: honda,  model: civic,    label: Honda Civic }
-  - { make: honda,  model: city,     label: Honda City }
-  - { make: suzuki, model: alto,     label: Suzuki Alto }
-  - { make: suzuki, model: cultus,   label: Suzuki Cultus }
-  - { make: suzuki, model: wagon-r,  label: Suzuki Wagon R }
-  - { make: suzuki, model: mehran,   label: Suzuki Mehran }
-  - { make: toyota, model: yaris,    label: Toyota Yaris }
-  - { make: honda,  model: br-v,     label: Honda BR-V }
-  - { make: kia,    model: sportage, label: KIA Sportage }
+  - { make: toyota,        model: corolla,       label: Toyota Corolla }
+  - { make: honda,         model: civic,         label: Honda Civic }
+  - { make: honda,         model: city,          label: Honda City }
+  - { make: suzuki,        model: cultus,        label: Suzuki Cultus }
+  - { make: suzuki,        model: alto,          label: Suzuki Alto }
+  - { make: suzuki,        model: swift,         label: Suzuki Swift }
+  - { make: toyota,        model: yaris,         label: Toyota Yaris }
+  - { make: haval,         model: h6,            label: Haval H6 }
+  - { make: toyota,        model: prado,         label: Toyota Prado }
+  - { make: toyota,        model: land-cruiser,  label: Toyota Land Cruiser }
+  - { make: toyota,        model: hilux,         label: Toyota Hilux }
+  - { make: toyota,        model: fortuner,      label: Toyota Fortuner }
+  - { make: mg,            model: hs--2,         label: MG HS }            # the "--2" really is PakWheels' slug
+  - { make: hyundai,       model: tucson,        label: Hyundai Tucson }
+  - { make: jaecoo,        model: j5,            label: Jaecoo J5 }
+  - { make: changan,       model: oshan-x7,      label: Changan Oshan X7 }
+  - { make: hyundai,       model: elantra,       label: Hyundai Elantra }
+  - { make: suzuki,        model: every,         label: Suzuki Every }     # microvan
+  - { make: changan,       model: alsvin,        label: Changan Alsvin }
+  - { make: hyundai,       model: sonata,        label: Hyundai Sonata }
+  - { make: changan,       model: karvaan,       label: Changan Karvaan }
+  - { make: mercedes-benz, model: e-class,       label: Mercedes-Benz E-Class }
+  - { make: mercedes-benz, model: c-class,       label: Mercedes-Benz C-Class }  # new price on PakWheels looks stale
+  - { make: kia,           model: stonic,        label: KIA Stonic }
+  - { make: haval,         model: jolion,        label: Haval Jolion }
+  - { make: toyota,        model: corolla-cross, label: Toyota Corolla Cross }
+  - { make: jaecoo,        model: j7,            label: Jaecoo J7 }
+  - { make: tank,          model: "500",         label: Tank 500 }
+  - { make: jetour,        model: t2,            label: Jetour T2 }
+  - { make: kia,           model: sorento,       label: KIA Sorento }
 
 # -----------------------------------------------------------------------------
 # Cities (PakWheels city slugs, e.g. lahore, karachi, islamabad, rawalpindi).
@@ -62,10 +87,14 @@ max_empty_pages: 3
 seller_split: proportional
 
 # Random pause between ANY two requests, in seconds. A random range looks less
-# robotic than a fixed interval and spreads load. Please don't go below ~2s.
+# robotic than a fixed interval and spreads load.
+# 1.5-3 s (avg ~2.25 s, one request at a time) is still light for a site this
+# size and robots.txt sets no crawl delay. The client also slows itself down
+# automatically if the site shows strain (429 / 5xx / timeouts), see fetch.py.
+# Was 3-6 s in Phase 1; lowered so a 30 x 300 run takes ~4.5 h instead of ~10 h.
 delay_seconds:
-  min: 3
-  max: 6
+  min: 1.5
+  max: 3
 
 http:
   timeout_seconds: 30

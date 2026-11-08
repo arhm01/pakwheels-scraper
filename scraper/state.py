@@ -143,6 +143,25 @@ class StateDB:
             (snapshot_id, scope, seller_type),
         ).fetchone()[0]
 
+    def prune_pending(self, snapshot_id: str, keep_scopes: set[str], dry_run: bool = False) -> dict[str, int]:
+        """Remove listing rows that were queued but NOT yet downloaded and whose
+        scope (model[/city]) is no longer in the config. Used after editing the
+        model list mid-snapshot. Downloaded ('done') rows are never touched.
+        Returns {scope: rows removed (or that would be removed)}."""
+        rows = self.conn.execute(
+            """SELECT rowid, json_extract(meta, '$.scope') AS scope FROM fetch_state
+               WHERE snapshot_id=? AND kind='listing' AND status != 'done'""",
+            (snapshot_id,),
+        ).fetchall()
+        doomed = [r for r in rows if r["scope"] not in keep_scopes]
+        counts: dict[str, int] = {}
+        for r in doomed:
+            counts[r["scope"]] = counts.get(r["scope"], 0) + 1
+        if not dry_run and doomed:
+            self.conn.executemany("DELETE FROM fetch_state WHERE rowid = ?", [(r["rowid"],) for r in doomed])
+            self.conn.commit()
+        return counts
+
     def summary(self, snapshot_id: str) -> dict[str, int]:
         """{'search/done': 12, 'listing/pending': 40, ...}"""
         out = {}

@@ -6,7 +6,7 @@ run unchanged on top of it. This is called "dependency injection": the
 Fetcher accepts any object with a `.get(url)` method.
 """
 
-from dataclasses import dataclass, replace
+from dataclasses import dataclass, field, replace
 from datetime import datetime, timezone
 
 import pandas as pd
@@ -70,6 +70,7 @@ class FakeResponse:
     status_code: int
     content: bytes
     url: str
+    headers: dict = field(default_factory=dict)
 
 
 class FakeClient:
@@ -183,6 +184,41 @@ def test_pipeline_end_to_end(cfg):
     report = write_report(df, cfg.report_dir / "quality_report.md", cfg.quality)
     text = report.read_text()
     assert "Rows per source and model" in text and "% missing" in text
+
+
+def test_prune_removes_only_pending_rows_of_dropped_models(cfg):
+    state = run_fetch(cfg, FakeClient(PAGES))            # 2 corolla listings, both 'done'
+    snap = "20261108T100000Z"
+    state.add_url(snap, f"{BASE}/used-cars/suzuki-mehran-x-1", "listing", {"scope": "suzuki/mehran"})
+    state.add_url(snap, f"{BASE}/used-cars/toyota-corolla-x-2", "listing", {"scope": "toyota/corolla"})
+    keep = {"toyota/corolla"}
+    assert state.prune_pending(snap, keep, dry_run=True) == {"suzuki/mehran": 1}
+    assert len(state.rows(snap, kind="listing", status=None)) == 4        # dry run changed nothing
+    assert state.prune_pending(snap, keep) == {"suzuki/mehran": 1}
+    remaining = state.rows(snap, kind="listing", status=None)
+    assert len(remaining) == 3 and not any("mehran" in r["url"] for r in remaining)
+    # A dropped model's DOWNLOADED rows are kept, even if not in `keep`.
+    assert state.prune_pending(snap, set()) == {"toyota/corolla": 1}     # only the pending one
+    assert len(state.rows(snap, kind="listing", status="done")) == 2
+
+
+def test_adaptive_throttle(cfg, monkeypatch):
+    """429/5xx double the pause multiplier (max 8x); normal responses shrink it."""
+    from scraper.fetch import PoliteClient
+    monkeypatch.setattr("scraper.fetch.time.sleep", lambda s: None)       # don't actually wait
+    client = PoliteClient(replace(cfg, max_consecutive_blocks=99))
+    codes = iter([500, 500, 200, 429, 200, 500, 500, 500, 500, 200])
+
+    def fake_get(url, timeout):
+        return FakeResponse(next(codes), b"", url)
+    client.session.get = fake_get          # real client, fake network
+
+    client.get("u1")                      # 500, 500, then 200
+    assert client.slowdown == pytest.approx(4 * 0.9)
+    client.get("u2")                      # 429 (retry), then 200
+    assert client.slowdown == pytest.approx(min(4 * 0.9 * 2, 8) * 0.9)
+    client.get("u3")                      # 500 x3 = retries exhausted, then capped
+    assert client.slowdown == 8.0
 
 
 def test_quality_flags():

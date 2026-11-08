@@ -41,6 +41,9 @@ log = logging.getLogger("scraper.fetch")
 # PakWheels' URL segment for each seller type (found in recon).
 SELLER_SEGMENT = {"private": "seller_1", "dealer": "seller_2"}
 
+# Upper bound for the adaptive throttle: at most 8x the configured pause.
+MAX_SLOWDOWN = 8.0
+
 
 class BlockedError(RuntimeError):
     """Raised when the site keeps answering 403/429: we stop instead of hammering."""
@@ -141,9 +144,23 @@ class PoliteClient:
         self._last_request = 0.0
         self._consecutive_blocks = 0
         self.requests_made = 0
+        # Adaptive throttle ("AutoThrottle"): every pause is multiplied by this.
+        # Trouble signals (429, 5xx, timeouts) double it, up to 8x; each normal
+        # response shrinks it 10% back toward 1x. So we can run with short
+        # delays but automatically back off when the site is under strain.
+        self.slowdown = 1.0
+
+    def _slow_down(self, reason: str) -> None:
+        old = self.slowdown
+        self.slowdown = min(self.slowdown * 2, MAX_SLOWDOWN)
+        if self.slowdown != old:
+            log.warning("slowing down (%s): pauses now x%.1f", reason, self.slowdown)
+
+    def _recover(self) -> None:
+        self.slowdown = max(1.0, self.slowdown * 0.9)
 
     def _wait_politely(self) -> None:
-        delay = random.uniform(self.cfg.delay_min, self.cfg.delay_max)
+        delay = random.uniform(self.cfg.delay_min, self.cfg.delay_max) * self.slowdown
         elapsed = time.monotonic() - self._last_request
         if elapsed < delay:
             time.sleep(delay - elapsed)
@@ -159,11 +176,13 @@ class PoliteClient:
             except requests.RequestException as e:   # timeout, DNS, connection reset...
                 last_error = e
                 log.warning("attempt %d/%d failed for %s: %s", attempt, self.cfg.max_retries, url, e)
+                self._slow_down("network error")
                 time.sleep(self.cfg.delay_max * 2 ** attempt)
                 continue
 
             if resp.status_code in (403, 429):
                 self._consecutive_blocks += 1
+                self._slow_down(f"HTTP {resp.status_code}")
                 log.warning("HTTP %d (%d in a row) for %s", resp.status_code, self._consecutive_blocks, url)
                 if self._consecutive_blocks >= self.cfg.max_consecutive_blocks:
                     raise BlockedError(f"{self._consecutive_blocks} consecutive 403/429 responses; stopping")
@@ -176,8 +195,10 @@ class PoliteClient:
 
             if resp.status_code >= 500:                           # server trouble: retry later
                 log.warning("HTTP %d for %s (attempt %d)", resp.status_code, url, attempt)
+                self._slow_down(f"HTTP {resp.status_code}")
                 time.sleep(self.cfg.delay_max * 2 ** attempt)
                 continue
+            self._recover()
             return resp                                           # 2xx, 3xx-followed, or 404
         if last_error:
             raise last_error

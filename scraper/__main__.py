@@ -4,6 +4,7 @@
     python -m scraper fetch --max-per-model 2      # tiny test run
     python -m scraper fetch --snapshot-id 20261108T165012Z   # resume a snapshot
     python -m scraper parse                        # raw files -> listings.parquet/.csv
+    python -m scraper prune --snapshot-id ID       # after editing the model list mid-snapshot
     python -m scraper report                       # parquet -> reports/quality_report.md
     python -m scraper status                       # progress of every snapshot
 """
@@ -31,6 +32,10 @@ def main(argv: list[str] | None = None) -> int:
 
     p = sub.add_parser("parse", help="stage 2: raw pages -> data/processed/listings.parquet")
     p.add_argument("--snapshot-id", action="append", help="only these snapshots (repeatable); default all")
+
+    pr = sub.add_parser("prune", help="drop not-yet-downloaded listings of models no longer in config.yaml")
+    pr.add_argument("--snapshot-id", required=True)
+    pr.add_argument("--dry-run", action="store_true", help="only show what would be removed")
 
     sub.add_parser("report", help="write reports/quality_report.md from the parsed data")
     sub.add_parser("status", help="show progress per snapshot")
@@ -64,6 +69,16 @@ def main(argv: list[str] | None = None) -> int:
             from scraper.pipeline import build_dataset, write_outputs
             df = build_dataset(cfg, state, args.snapshot_id)
             write_outputs(cfg, df)
+
+        elif args.command == "prune":
+            # Same scope strings the fetcher writes: "make/model" or "make/model/city".
+            keep = {f"{t.make}/{t.model}" + (f"/{c}" if c else "") for t in cfg.models for c in (cfg.cities or [None])}
+            removed = state.prune_pending(args.snapshot_id, keep, dry_run=args.dry_run)
+            verb = "would remove" if args.dry_run else "removed"
+            if not removed:
+                log.info("nothing to prune: every pending listing belongs to a configured model")
+            for scope, n in sorted(removed.items()):
+                log.info("%s %d pending listings of %s (not in config.yaml)", verb, n, scope)
 
         elif args.command == "report":
             from scraper.quality import write_report
