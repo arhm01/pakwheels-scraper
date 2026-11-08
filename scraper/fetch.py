@@ -18,11 +18,14 @@ parse stage can be re-run any number of times without touching the network.
 
 from __future__ import annotations
 
+import fcntl
 import gzip
 import logging
+import os
 import random
 import time
 from collections import Counter
+from contextlib import contextmanager
 from dataclasses import asdict
 from datetime import datetime, timezone
 from pathlib import Path
@@ -41,6 +44,38 @@ SELLER_SEGMENT = {"private": "seller_1", "dealer": "seller_2"}
 
 class BlockedError(RuntimeError):
     """Raised when the site keeps answering 403/429: we stop instead of hammering."""
+
+
+class AlreadyRunningError(RuntimeError):
+    """Raised when another fetch process already holds the lock."""
+
+
+@contextmanager
+def single_instance_lock(path: Path):
+    """Allow only ONE fetch process at a time.
+
+    Two fetchers on the same snapshot double the request rate on the website
+    and race on the quota counters (each counts only its own additions, so
+    together they over-fill the queue). This happened once during Phase 2.
+
+    fcntl.flock is an OS-level lock: if the process crashes or is killed, the
+    OS releases it automatically, so there is never a stale lock to delete.
+    (fcntl is macOS/Linux only; on Windows this would need msvcrt.locking.)
+    """
+    path.parent.mkdir(parents=True, exist_ok=True)
+    handle = open(path, "w")
+    try:
+        fcntl.flock(handle, fcntl.LOCK_EX | fcntl.LOCK_NB)   # NB = fail instead of waiting
+    except BlockingIOError:
+        handle.close()
+        raise AlreadyRunningError(f"another fetch is already running (lock: {path})") from None
+    try:
+        handle.write(str(os.getpid()))
+        handle.flush()
+        yield
+    finally:
+        fcntl.flock(handle, fcntl.LOCK_UN)
+        handle.close()
 
 
 # ---------------------------------------------------------------------------

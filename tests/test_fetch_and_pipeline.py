@@ -13,7 +13,14 @@ import pandas as pd
 import pytest
 
 from scraper.config import ModelTarget, load_config
-from scraper.fetch import Fetcher, allocate_quota, new_snapshot_id, search_url
+from scraper.fetch import (
+    AlreadyRunningError,
+    Fetcher,
+    allocate_quota,
+    new_snapshot_id,
+    search_url,
+    single_instance_lock,
+)
 from scraper.pipeline import COLUMNS, build_dataset, write_outputs
 from scraper.quality import add_quality_flags, write_report
 from scraper.state import StateDB
@@ -28,6 +35,16 @@ COROLLA = ModelTarget("toyota", "corolla", "Toyota Corolla")
 def test_search_url():
     assert search_url(BASE, COROLLA) == f"{BASE}/used-cars/search/-/mk_toyota/md_corolla/"
     assert search_url(BASE, COROLLA, "lahore", "dealer") == f"{BASE}/used-cars/search/-/mk_toyota/md_corolla/ct_lahore/seller_2/"
+
+
+def test_single_instance_lock(tmp_path):
+    lock = tmp_path / "fetch.lock"
+    with single_instance_lock(lock):
+        with pytest.raises(AlreadyRunningError):
+            with single_instance_lock(lock):
+                pass
+    with single_instance_lock(lock):      # released after the first block ends
+        pass
 
 
 def test_snapshot_id_format():

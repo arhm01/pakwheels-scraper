@@ -44,7 +44,7 @@ def main(argv: list[str] | None = None) -> int:
     state = StateDB(cfg.state_db)
     try:
         if args.command == "fetch":
-            from scraper.fetch import Fetcher, new_snapshot_id
+            from scraper.fetch import AlreadyRunningError, Fetcher, new_snapshot_id, single_instance_lock
             targets = cfg.models
             if args.models:
                 wanted = {m.strip().lower() for m in args.models.split(",")}
@@ -53,7 +53,12 @@ def main(argv: list[str] | None = None) -> int:
                     log.error("no configured model matches --models %s", args.models)
                     return 2
             cap = args.max_per_model or cfg.max_listings_per_model
-            Fetcher(cfg, args.snapshot_id or new_snapshot_id(), state).run(targets, cap)
+            try:
+                with single_instance_lock(cfg.data_dir / "fetch.lock"):
+                    Fetcher(cfg, args.snapshot_id or new_snapshot_id(), state).run(targets, cap)
+            except AlreadyRunningError as e:
+                log.error("%s. Wait for it to finish (or stop it) before starting another.", e)
+                return 1
 
         elif args.command == "parse":
             from scraper.pipeline import build_dataset, write_outputs
