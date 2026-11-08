@@ -278,44 +278,77 @@ class Fetcher:
         log.info("[%s] available %s -> quota %s", scope, counts, quota)
 
         # 2. Walk each seller type's result pages until its quota is filled.
-        for seller_type, wanted in quota.items():
-            have = self.state.count_listings(self.snapshot_id, scope, seller_type)  # >0 when resuming
-            url, page_no = search_url(self.cfg.base_url, target, city, seller_type), 1
-            # "Empty page" = no usable ad we haven't already seen earlier in THIS
-            # walk. A resumed run re-walks from page 1 (reading pages from disk),
-            # so this works the same whether we're resuming or starting fresh.
-            seen_in_walk: set[str] = set()
-            empty_pages = 0
-            while url and have < wanted and page_no <= self.cfg.max_pages_per_search:
-                html = self.get_page(url, "search", f"search/{tag}_{seller_type}_p{page_no}.html.gz",
-                                     {**base_meta, "seller_type": seller_type, "page": page_no})
-                if html is None:
+        walk = dict(target=target, city=city, scope=scope, tag=tag, base_meta=base_meta)
+        got = {seller_type: self._walk(seller_type=seller_type, wanted=wanted, **walk)
+               for seller_type, wanted in quota.items()}
+
+        # 3. Top-up: if one seller type ran dry (dealer pages are ~85% featured,
+        #    so dealer quotas often can't be met), fill the gap with more ads of
+        #    the other type so the model still reaches the cap. This trades a
+        #    slightly off private/dealer mix for a full sample; seller_type is
+        #    recorded on every row, so analysis can still re-weight.
+        short = cap - sum(got.values())
+        if self.cfg.backfill_shortfall and short > 0:
+            for seller_type in ("private", "dealer"):
+                if short <= 0:
                     break
-                page: SearchPage = parse_search_page(html)
-                if not page.cards:
+                target_n = got[seller_type] + short
+                if counts.get(seller_type) is not None:
+                    target_n = min(target_n, counts[seller_type])   # can't take more than exist
+                if target_n <= got[seller_type]:
+                    continue
+                log.info("[%s] topping up %s by %d to cover the shortfall", scope, seller_type, target_n - got[seller_type])
+                new_total = self._walk(seller_type=seller_type, wanted=target_n, **walk)
+                short -= new_total - got[seller_type]
+                got[seller_type] = new_total
+        log.info("[%s] total queued: %d/%d %s", scope, sum(got.values()), cap, got)
+
+    def _walk(self, target: ModelTarget, city: str | None, scope: str, tag: str,
+              base_meta: dict, seller_type: str, wanted: int) -> int:
+        """Walk one seller type's result pages, queueing regular (non-featured)
+        ads until `wanted` are queued for this scope. Returns how many are queued.
+
+        Safe to call again with a bigger `wanted` (that's how the top-up works):
+        pages already downloaded are read from disk, already-queued ads aren't
+        counted twice, and only the extra pages hit the network."""
+        have = self.state.count_listings(self.snapshot_id, scope, seller_type)  # >0 when resuming
+        url, page_no = search_url(self.cfg.base_url, target, city, seller_type), 1
+        # "Empty page" = no usable ad we haven't already seen earlier in THIS
+        # walk. A resumed run re-walks from page 1 (reading pages from disk),
+        # so this works the same whether we're resuming or starting fresh.
+        seen_in_walk: set[str] = set()
+        empty_pages = 0
+        while url and have < wanted and page_no <= self.cfg.max_pages_per_search:
+            html = self.get_page(url, "search", f"search/{tag}_{seller_type}_p{page_no}.html.gz",
+                                 {**base_meta, "seller_type": seller_type, "page": page_no})
+            if html is None:
+                break
+            page: SearchPage = parse_search_page(html)
+            if not page.cards:
+                break
+            new_in_walk = 0
+            for card in page.cards:
+                if have >= wanted:
                     break
-                new_in_walk = 0
-                for card in page.cards:
-                    if have >= wanted:
-                        break
-                    if self.cfg.skip_featured and card.is_featured:
-                        self.stats["featured_skipped"] += 1
-                        continue
-                    if card.listing_id not in seen_in_walk:
-                        seen_in_walk.add(card.listing_id)
-                        new_in_walk += 1
-                    meta = {**base_meta, "seller_type": seller_type, "listing_id": card.listing_id}
-                    # add_url returns False for ads already queued, so an ad
-                    # seen twice doesn't eat the quota twice.
-                    if self.state.add_url(self.snapshot_id, card.url, "listing", meta):
-                        have += 1
-                empty_pages = 0 if new_in_walk else empty_pages + 1
-                if empty_pages >= self.cfg.max_empty_pages:
-                    log.info("[%s] %s: %d pages in a row added nothing; stopping this search",
-                             scope, seller_type, empty_pages)
-                    break
-                url, page_no = page.next_page_url, page_no + 1
-            log.info("[%s] %s: queued %d/%d listings", scope, seller_type, have, wanted)
+                if self.cfg.skip_featured and card.is_featured:
+                    self.stats["featured_skipped"] += 1
+                    continue
+                if card.listing_id not in seen_in_walk:
+                    seen_in_walk.add(card.listing_id)
+                    new_in_walk += 1
+                meta = {**base_meta, "seller_type": seller_type, "listing_id": card.listing_id}
+                # add_url returns False for ads already queued, so an ad
+                # seen twice doesn't eat the quota twice.
+                if self.state.add_url(self.snapshot_id, card.url, "listing", meta):
+                    have += 1
+            empty_pages = 0 if new_in_walk else empty_pages + 1
+            if empty_pages >= self.cfg.max_empty_pages:
+                log.info("[%s] %s: %d pages in a row added nothing; stopping this search",
+                         scope, seller_type, empty_pages)
+                break
+            url, page_no = page.next_page_url, page_no + 1
+        log.info("[%s] %s: queued %d/%d listings", scope, seller_type, have, wanted)
+        return have
 
     # --- listing download ----------------------------------------------------
     def fetch_listings(self) -> None:

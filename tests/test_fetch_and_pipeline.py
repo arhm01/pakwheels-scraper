@@ -108,8 +108,20 @@ def cfg(tmp_path):
                    report_dir=tmp_path / "reports", seller_split="equal", skip_featured=False)
 
 
+def test_backfill_fills_dealer_shortfall_with_private(cfg):
+    import json
+    cfg = replace(cfg, skip_featured=True, backfill_shortfall=True)
+    state = run_fetch(cfg, FakeClient(PAGES))           # cap 2 -> quota 1 private + 1 dealer
+    rows = state.rows("20261108T100000Z", kind="listing", status=None)
+    # Dealer page is 100% featured -> 0 dealer ads, so the top-up takes a 2nd private ad.
+    assert len(rows) == 2
+    assert {json.loads(r["meta"])["seller_type"] for r in rows} == {"private"}
+    # The two are the first two REGULAR cards on the private page, in page order.
+    assert rows[0]["url"].endswith("-12228659")
+
+
 def test_skip_featured_picks_first_regular_ad(cfg):
-    cfg = replace(cfg, skip_featured=True)
+    cfg = replace(cfg, skip_featured=True, backfill_shortfall=False)
     pages = {**PAGES, f"{BASE}/used-cars/toyota-corolla-2006-for-sale-in-jhelum-12228659": "ad_nonfeatured_corolla_12228659"}
     state = run_fetch(cfg, FakeClient(pages))
     queued = [r["url"] for r in state.rows("20261108T100000Z", kind="listing", status=None)]

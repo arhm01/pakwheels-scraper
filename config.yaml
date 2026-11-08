@@ -79,6 +79,13 @@ skip_featured: true
 # (e.g. dealer pages are ~85% featured, so they can run dry quickly).
 max_empty_pages: 3
 
+# If one seller type can't fill its share of the cap (common for dealers,
+# whose pages are ~85% featured), take extra ads of the other type so each
+# model still reaches max_listings_per_model when enough ads exist.
+#   true  -> full 300 per model; private/dealer mix may differ from the market
+#   false -> keep the exact market mix; some models end up under the cap
+backfill_shortfall: true
+
 # How to divide the per-model cap between private sellers and dealers:
 #   proportional -> split by the real private/dealer counts PakWheels shows
 #                   (avoids over-sampling dealers; see docs/recon_report.md)
