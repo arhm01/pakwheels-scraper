@@ -151,7 +151,8 @@ Every fetch first downloads the new-car pricelist of each brand in the config (1
 ```
 
 That tiny test run takes under a minute. The full run (30 models × 300 ads) is about **8,000 requests, roughly
-3.5 hours** at the configured 1–2 s delay:
+20–25 minutes** with parallel downloads. That figure is estimated from a measured 6.6 pages/s; it took
+about 3.5 hours when the scraper made one request at a time.
 
 ```bash
 caffeinate -i .venv/bin/python -m scraper fetch
@@ -210,7 +211,7 @@ How fresh our ~300 ads per model are (snapshot of 8 November 2026):
 | The 13 rarer models | 6–8 weeks, i.e. every regular ad on the site | Each week adds only the few genuinely new ads |
 
 Weekly works because asking prices move slowly, ads stay up for weeks, and popular models get a fresh batch
-every time. Each run is about 8,000 requests and 3.5 hours. **Run at the same weekday and time each week**,
+every time. Each run is about 8,000 requests and 20–25 minutes. **Run at the same weekday and time each week**,
 because "freshest 300" depends on when you look.
 
 ### Run it automatically (macOS)
@@ -316,8 +317,8 @@ Add `--keep 0` to include the newest snapshot, and leave out `--dry-run` to actu
 
 ### Things to keep in mind with weekly data
 
-- **Keep `config.yaml` stable** between runs. Changing the models, the cap or the delay makes weeks hard to
-  compare. Each snapshot's settings are stored in the state database.
+- **Keep `config.yaml` stable** between runs. Changing the models or the cap makes weeks hard to
+  compare. (Speed settings don't affect what is collected.) Each snapshot's settings are stored in the state database.
 - **An ad dropping out of the results doesn't mean it sold.** With a 300 cap it may just have been pushed
   down by newer ads. Don't infer days-to-sell from that.
 - **Disk:** raw pages are deleted automatically (previous section), so they stay at about 350–700 MB
@@ -399,7 +400,9 @@ run. The main settings:
 | `max_pages_per_search` | 30 | Safety limit on results pages per search (room for skipping already-collected ads) |
 | `resume_within_hours` | 48 | `run` resumes an unfinished snapshot younger than this; otherwise starts a new one |
 | `keep_raw_snapshots` | 1 | Newest snapshots that keep their raw pages; older ones are deleted after a healthy run |
-| `delay_seconds` | 1–2 | Random pause between requests. Values below 1 s are refused. |
+| `http.start_concurrency` / `max_concurrency` | 4 / 8 | Requests in flight at the start / at most (the client adjusts between them). Above 16 is refused. |
+| `http.ramp_up_after` | 10 | Clean responses needed before allowing one more parallel request |
+| `http.min_interval_seconds` | 0.15 | Hard minimum gap between any two request starts (a ceiling of ~6.7 req/s). Below 0.05 is refused. |
 | `http.user_agent` | an honest project name | **Must not contain `python-requests`**: PakWheels returns 403 for that |
 | `quality.*` | see file | Thresholds for the quality flags |
 
@@ -420,13 +423,24 @@ code.
 snapshot next to the old one, which enables price-over-time analysis later. Duplicates are removed only
 *within* a snapshot.
 
-**Polite by default.**
-- One request at a time, with a random 1–2 s pause. That's at most about one request per second; the delay
-  was 3–6 s during testing and was lowered once the run had proved stable. `robots.txt` sets no crawl delay
-  and allows search pages and ad pages.
-- **The scraper slows itself down when the site struggles.** On a 429 or 5xx response, or a timeout, the
-  pause doubles (up to 8×), then eases back by 10% per normal response. It also honours `Retry-After`.
-- **It stops itself when blocked:** 3 refusals (403/429) in a row end the run instead of hammering the site.
+**Fast, but self-limiting.** PakWheels takes about 1 s to build each page. Waiting through that one request
+at a time is what made a run take 3.5 hours, so requests now overlap.
+- **Several requests in flight, tuned by the site's answers (AIMD, the idea TCP uses).** It starts with 4,
+  allows one more after every 10 clean responses (up to 8), and on any 429, 5xx or timeout halves the
+  number and pauses all threads briefly. It also honours `Retry-After`. So it runs as fast as the site is
+  comfortable with, and slows down by itself when it isn't.
+- **A hard rate ceiling:** at least 0.15 s between any two request starts, so never more than about 6.7
+  requests per second, however high the concurrency climbs.
+- **It stops itself when blocked:** 3 block responses in a row (403, 429, or Cloudflare's "Just a moment"
+  challenge page) end the run instead of hammering the site. Progress is saved; the next run resumes.
+- **What runs in parallel:** ad-page downloads (~7,400 of ~8,000 requests), brand pricelists, and discovery
+  across models. Each model's own results-page walk stays sequential, because every page gives the next
+  page's URL and the quota count decides when to stop.
+- **Measured (11 Nov 2026, 3 models × 150 ads in a scratch folder):** 496 requests in 92 s. Ad downloads ran
+  at a steady 6.6 pages/s with 8 in flight, with 0 errors, 0 retries and 0 blocks. All 450 ads parsed
+  with price, year, mileage and city.
+- History: one request at a time with a 3–6 s pause during testing, then 1–2 s (~0.64 req/s, ~3.5 h per
+  run), then parallel. `robots.txt` sets no crawl delay and allows search pages and ad pages.
 - An honest User-Agent that names the project.
 - A lock file ensures only one fetch runs at a time. Two runs at once would double the load and over-fill
   quotas (this happened once during development, hence the lock).
@@ -564,7 +578,7 @@ Read these before drawing conclusions from the data.
 .venv/bin/python -m pytest
 ```
 
-146 tests run in about 8 seconds, with no network. They cover:
+150 tests run in about 9 seconds, with no network. They cover:
 
 - **cleaning functions:** prices in lacs, crore and compound forms; mileage in km and miles; engine size;
   relative and absolute dates; contact-info stripping; registered city.
@@ -572,8 +586,9 @@ Read these before drawing conclusions from the data.
   managed, inspected, imported, expired, "Call for price", an ad that expired mid-run, and two brand
   pricelists (one with a multi-word make and an undated price).
 - **the fetcher:** run with a fake HTTP client, covering quota split, featured skipping, the empty-page stop,
-  the top-up, resuming without new requests, failed pages being recorded, the run lock, and the adaptive
-  slow-down.
+  the top-up, resuming without new requests, failed pages being recorded, the run lock, the adaptive
+  concurrency (ramp up, halve on trouble, stop when blocked, Cloudflare challenge detection), and the state
+  database under 400 parallel writes.
 - **the full pipeline** (listings and new prices) **and quality flags,** end to end, plus the one-time
   upgrade of state databases created before pricelists existed.
 - **weekly runs:** a second run skips ads from the first; price history picks up old ads from later results
@@ -624,6 +639,6 @@ pakwheels-scraper/
   are written by private individuals. They are git-ignored and stay on the machine that ran the scraper.
   Publish *analysis* (aggregates, charts, findings), not the dataset.
 - The few pages in `tests/fixtures/` are kept only so the parser can be tested. This repository is private.
-- The scraper follows `robots.txt`, identifies itself honestly, runs one request at a time, slows down or
+- The scraper follows `robots.txt`, identifies itself honestly, caps its own request rate, slows down or
   stops when the site pushes back, and never touches personal-contact endpoints.
 - This is a personal, non-commercial portfolio project and is not affiliated with PakWheels.

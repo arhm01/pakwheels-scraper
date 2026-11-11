@@ -215,23 +215,70 @@ def test_prune_removes_only_pending_rows_of_dropped_models(cfg):
     assert len(state.rows(snap, kind="listing", status="done")) == 2
 
 
-def test_adaptive_throttle(cfg, monkeypatch):
-    """429/5xx double the pause multiplier (max 8x); normal responses shrink it."""
-    from scraper.fetch import PoliteClient
+def test_adaptive_limiter_ramps_up_and_halves():
+    """+1 parallel request per `ramp_up_after` clean responses; trouble halves it."""
+    from scraper.fetch import AdaptiveLimiter
+    lim = AdaptiveLimiter(start=4, maximum=6, ramp_up_after=2, min_interval=0)
+    for _ in range(4):
+        lim.acquire(); lim.release(ok=True)
+    assert lim.limit == 6
+    for _ in range(4):                      # can't pass the maximum
+        lim.acquire(); lim.release(ok=True)
+    assert lim.limit == 6
+    lim.acquire(); lim.release(ok=False)
+    assert lim.limit == 3
+    for _ in range(3):
+        lim.acquire(); lim.release(ok=False)
+    assert lim.limit == 1                   # never below one request
+
+
+def test_client_retries_server_errors_and_stops_when_blocked(cfg, monkeypatch):
+    from scraper.fetch import BlockedError, PoliteClient
     monkeypatch.setattr("scraper.fetch.time.sleep", lambda s: None)       # don't actually wait
-    client = PoliteClient(replace(cfg, max_consecutive_blocks=99))
-    codes = iter([500, 500, 200, 429, 200, 500, 500, 500, 500, 200])
+    client = PoliteClient(replace(cfg, max_consecutive_blocks=2, min_interval_seconds=0.05))
+    codes = iter([500, 500, 200, 403, 403])
 
     def fake_get(url, timeout):
         return FakeResponse(next(codes), b"", url)
     client.session.get = fake_get          # real client, fake network
 
-    client.get("u1")                      # 500, 500, then 200
-    assert client.slowdown == pytest.approx(4 * 0.9)
-    client.get("u2")                      # 429 (retry), then 200
-    assert client.slowdown == pytest.approx(min(4 * 0.9 * 2, 8) * 0.9)
-    client.get("u3")                      # 500 x3 = retries exhausted, then capped
-    assert client.slowdown == 8.0
+    assert client.get("u1").status_code == 200        # 500, 500, then 200
+    assert client.requests_made == 3
+    assert client.limiter.limit < cfg.start_concurrency   # the 500s slowed it down
+    assert client.get("u2").status_code == 403        # first block: returned, not retried
+    with pytest.raises(BlockedError):
+        client.get("u3")                              # second block in a row: stop the run
+
+
+def test_cloudflare_challenge_counts_as_block():
+    from scraper.fetch import _is_challenge
+    assert _is_challenge(FakeResponse(403, b"<title>Just a moment...</title>", "u"))
+    assert _is_challenge(FakeResponse(200, b"", "u", headers={"cf-mitigated": "challenge"}))
+    assert not _is_challenge(FakeResponse(200, b"<title>Toyota Corolla</title>", "u"))
+
+
+def test_state_db_survives_parallel_writes(tmp_path):
+    """Worker threads share one StateDB; the lock keeps writes from colliding."""
+    from concurrent.futures import ThreadPoolExecutor
+    state = StateDB(tmp_path / "state.sqlite")
+    snap = "20261111T000000Z"
+
+    def work(i):
+        url = f"{BASE}/used-cars/x-{i}"
+        state.add_url(snap, url, "listing", {"listing_id": str(i)})
+        state.mark_done(snap, url, 200, f"raw/{i}.gz", url)
+
+    with ThreadPoolExecutor(max_workers=8) as pool:
+        list(pool.map(work, range(400)))
+    assert state.summary(snap) == {"listing/done": 400}
+
+
+def test_parallel_fetch_matches_sequential_result(cfg):
+    """Same pages, same state table, whatever order the threads finish in."""
+    state = run_fetch(cfg, FakeClient(PAGES))
+    rows = state.rows("20261108T100000Z", status=None)
+    assert {r["status"] for r in rows} == {"done"}
+    assert sum(r["kind"] == "listing" for r in rows) == 2
 
 
 def test_quality_flags():

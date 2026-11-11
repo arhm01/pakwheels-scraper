@@ -23,8 +23,10 @@ import gzip
 import logging
 import os
 import random
+import threading
 import time
 from collections import Counter
+from concurrent.futures import ThreadPoolExecutor, as_completed
 from contextlib import contextmanager
 from dataclasses import asdict
 from datetime import datetime, timezone
@@ -40,9 +42,6 @@ log = logging.getLogger("scraper.fetch")
 
 # PakWheels' URL segment for each seller type (found in recon).
 SELLER_SEGMENT = {"private": "seller_1", "dealer": "seller_2"}
-
-# Upper bound for the adaptive throttle: at most 8x the configured pause.
-MAX_SLOWDOWN = 8.0
 
 
 class BlockedError(RuntimeError):
@@ -129,80 +128,167 @@ def allocate_quota(cap: int, counts: dict[str, int | None], mode: str) -> dict[s
 # HTTP client
 # ---------------------------------------------------------------------------
 
+class AdaptiveLimiter:
+    """How many requests may be in flight at once, tuned by the site's answers.
+
+    AIMD, the scheme TCP uses: every `ramp_up_after` clean responses allow one
+    more parallel request (up to `maximum`); any trouble signal (429, 5xx,
+    timeout) halves the limit and pauses every thread for `cooldown` seconds.
+    So the scraper runs as fast as the site is comfortable with and slows
+    down by itself the moment it isn't. On top of that, `min_interval` is a
+    hard floor between ANY two request starts, a ceiling on the rate no
+    matter how high the concurrency climbs.
+
+    This replaced a one-at-a-time client with a 1-2 s pause (~0.64 req/s,
+    ~3.5 h per weekly run). PakWheels takes ~1 s to build each page, so
+    most of that time was spent waiting; parallel requests overlap the waits.
+    """
+
+    def __init__(self, start: int, maximum: int, ramp_up_after: int, min_interval: float):
+        self.limit = float(start)
+        self.maximum = maximum
+        self.ramp_up_after = ramp_up_after
+        self.min_interval = min_interval
+        self.in_flight = 0
+        self._clean_streak = 0
+        self._next_start = 0.0
+        self._cooldown_until = 0.0
+        self._cond = threading.Condition()
+
+    def acquire(self) -> None:
+        with self._cond:
+            while self.in_flight >= int(self.limit):
+                self._cond.wait()
+            self.in_flight += 1
+            start_at = max(time.monotonic(), self._next_start, self._cooldown_until)
+            self._next_start = start_at + self.min_interval
+        delay = start_at - time.monotonic()
+        if delay > 0:
+            time.sleep(delay)
+
+    def release(self, ok: bool, cooldown: float = 0.0) -> None:
+        with self._cond:
+            self.in_flight -= 1
+            if ok:
+                self._clean_streak += 1
+                if self._clean_streak >= self.ramp_up_after and self.limit < self.maximum:
+                    self.limit += 1
+                    self._clean_streak = 0
+            else:
+                self._clean_streak = 0
+                new = max(1.0, self.limit / 2)
+                if int(new) != int(self.limit):
+                    log.warning("site under strain: parallel requests %d -> %d", int(self.limit), int(new))
+                self.limit = new
+                if cooldown:
+                    self._cooldown_until = max(self._cooldown_until, time.monotonic() + cooldown)
+            self._cond.notify_all()
+
+
+def _is_challenge(resp: requests.Response) -> bool:
+    """Cloudflare's "Just a moment..." bot check. It means we're being
+    treated as a bot; it must count as a block, not as a normal page."""
+    if resp.headers.get("cf-mitigated") == "challenge":
+        return True
+    return resp.status_code in (403, 503) and b"Just a moment" in resp.content[:5000]
+
+
 class PoliteClient:
-    """A requests.Session wrapper that waits between requests, retries
-    transient errors with growing back-off, and stops if we're being blocked."""
+    """Thread-safe HTTP client: parallel but self-throttling (AdaptiveLimiter),
+    retries transient errors with growing back-off, and stops the run if
+    we're being blocked."""
 
     def __init__(self, cfg: Config):
         self.cfg = cfg
-        self.session = requests.Session()       # reuses TCP connections = lighter on the server
-        self.session.headers.update({
-            "User-Agent": cfg.user_agent,
-            "Accept": "text/html,application/xhtml+xml",
-            "Accept-Language": "en-US,en;q=0.8",
-        })
-        self._last_request = 0.0
+        self.limiter = AdaptiveLimiter(cfg.start_concurrency, cfg.max_concurrency,
+                                       cfg.ramp_up_after, cfg.min_interval_seconds)
+        self._local = threading.local()      # one requests.Session per thread (Sessions aren't thread-safe)
+        self._lock = threading.Lock()
         self._consecutive_blocks = 0
         self.requests_made = 0
-        # Adaptive throttle ("AutoThrottle"): every pause is multiplied by this.
-        # Trouble signals (429, 5xx, timeouts) double it, up to 8x; each normal
-        # response shrinks it 10% back toward 1x. So we can run with short
-        # delays but automatically back off when the site is under strain.
-        self.slowdown = 1.0
 
-    def _slow_down(self, reason: str) -> None:
-        old = self.slowdown
-        self.slowdown = min(self.slowdown * 2, MAX_SLOWDOWN)
-        if self.slowdown != old:
-            log.warning("slowing down (%s): pauses now x%.1f", reason, self.slowdown)
+    @property
+    def session(self) -> requests.Session:
+        sess = getattr(self._local, "session", None)
+        if sess is None:
+            sess = requests.Session()        # reuses TCP connections = lighter on the server
+            sess.headers.update({
+                "User-Agent": self.cfg.user_agent,
+                "Accept": "text/html,application/xhtml+xml",
+                "Accept-Language": "en-US,en;q=0.8",
+            })
+            self._local.session = sess
+        return sess
 
-    def _recover(self) -> None:
-        self.slowdown = max(1.0, self.slowdown * 0.9)
-
-    def _wait_politely(self) -> None:
-        delay = random.uniform(self.cfg.delay_min, self.cfg.delay_max) * self.slowdown
-        elapsed = time.monotonic() - self._last_request
-        if elapsed < delay:
-            time.sleep(delay - elapsed)
+    def _count_block(self, why: str, url: str) -> None:
+        with self._lock:
+            self._consecutive_blocks += 1
+            n = self._consecutive_blocks
+        log.warning("%s (%d in a row) for %s", why, n, url)
+        if n >= self.cfg.max_consecutive_blocks:
+            raise BlockedError(f"{n} block responses in a row (last: {why}); stopping")
 
     def get(self, url: str) -> requests.Response:
         last_error: Exception | None = None
+        resp = None
         for attempt in range(1, self.cfg.max_retries + 1):
-            self._wait_politely()
-            self._last_request = time.monotonic()
-            self.requests_made += 1
+            self.limiter.acquire()
+            ok, cooldown, retry = False, 0.0, False
             try:
+                with self._lock:
+                    self.requests_made += 1
                 resp = self.session.get(url, timeout=self.cfg.timeout_seconds)
-            except requests.RequestException as e:   # timeout, DNS, connection reset...
-                last_error = e
-                log.warning("attempt %d/%d failed for %s: %s", attempt, self.cfg.max_retries, url, e)
-                self._slow_down("network error")
-                time.sleep(self.cfg.delay_max * 2 ** attempt)
-                continue
-
-            if resp.status_code in (403, 429):
-                self._consecutive_blocks += 1
-                self._slow_down(f"HTTP {resp.status_code}")
-                log.warning("HTTP %d (%d in a row) for %s", resp.status_code, self._consecutive_blocks, url)
-                if self._consecutive_blocks >= self.cfg.max_consecutive_blocks:
-                    raise BlockedError(f"{self._consecutive_blocks} consecutive 403/429 responses; stopping")
+                if resp.status_code == 403 or _is_challenge(resp):
+                    cooldown = 30.0
+                    self._count_block("Cloudflare challenge" if _is_challenge(resp) else "HTTP 403", url)
+                    return resp                                   # don't retry this URL
                 if resp.status_code == 429:                       # "slow down": wait and retry
                     retry_after = resp.headers.get("Retry-After", "")
-                    time.sleep(int(retry_after) if retry_after.isdigit() else 60)
-                    continue
-                return resp                                       # 403: don't retry this URL
-            self._consecutive_blocks = 0
-
-            if resp.status_code >= 500:                           # server trouble: retry later
-                log.warning("HTTP %d for %s (attempt %d)", resp.status_code, url, attempt)
-                self._slow_down(f"HTTP {resp.status_code}")
-                time.sleep(self.cfg.delay_max * 2 ** attempt)
-                continue
-            self._recover()
-            return resp                                           # 2xx, 3xx-followed, or 404
-        if last_error:
+                    cooldown = float(retry_after) if retry_after.isdigit() else 60.0
+                    self._count_block("HTTP 429", url)
+                    retry = True
+                elif resp.status_code >= 500:                     # server trouble: retry later
+                    log.warning("HTTP %d for %s (attempt %d)", resp.status_code, url, attempt)
+                    cooldown, retry = 5.0, True
+                else:
+                    ok = True
+                    with self._lock:
+                        self._consecutive_blocks = 0
+                    return resp                                   # 2xx, 3xx-followed, or 404
+            except requests.RequestException as e:                # timeout, DNS, connection reset...
+                last_error = e
+                log.warning("attempt %d/%d failed for %s: %s", attempt, self.cfg.max_retries, url, e)
+                cooldown, retry = 5.0, True
+            finally:
+                self.limiter.release(ok, cooldown)
+            if retry and attempt < self.cfg.max_retries:
+                time.sleep(min(60.0, 2 * 2 ** attempt) + random.uniform(0, 1))
+        if resp is None and last_error:
             raise last_error
         return resp
+
+
+def run_parallel(items, fn, workers: int, label: str = "") -> None:
+    """Call fn(item) for every item on a thread pool. The pool is only a work
+    queue: the client's AdaptiveLimiter decides how many requests are really
+    in flight.
+
+    Errors behave as they did when everything ran one at a time: failed
+    DOWNLOADS are already recorded in the state table by get_page and don't
+    raise; anything that does raise (BlockedError, a bug, Ctrl+C) cancels the
+    items not started yet and is re-raised, so the snapshot is never marked
+    finished after a crash. Progress is in the state table, so it resumes."""
+    with ThreadPoolExecutor(max_workers=workers) as pool:
+        futures = {pool.submit(fn, item): item for item in items}
+        try:
+            for fut in as_completed(futures):
+                fut.result()
+        except BaseException:
+            for f in futures:
+                f.cancel()
+            if label:
+                log.warning("%s stopped early; finished items are saved", label)
+            raise
 
 
 # ---------------------------------------------------------------------------
@@ -217,10 +303,15 @@ class Fetcher:
         self.client = client or PoliteClient(cfg)
         self.snapshot_dir = cfg.raw_dir / snapshot_id
         self.stats = Counter()
+        self._stats_lock = threading.Lock()     # several threads update the counters
         # only_new_ads: ids downloaded in EARLIER snapshots are skipped during
         # discovery, so a weekly run collects only ads we don't have yet.
         self.seen_before: set[str] = (
             state.listing_ids_downloaded(exclude_snapshot=snapshot_id) if cfg.only_new_ads else set())
+
+    def _count(self, key: str) -> None:
+        with self._stats_lock:
+            self.stats[key] += 1
 
     # --- storage -----------------------------------------------------------
     def _save(self, relative_name: str, content: bytes) -> str:
@@ -246,24 +337,24 @@ class Fetcher:
             if not (self.cfg.data_dir / row["file_path"]).exists():
                 raise RuntimeError(f"snapshot {self.snapshot_id}: its raw pages were deleted "
                                    "(keep_raw_snapshots), so it can't be resumed. Start a new snapshot.")
-            self.stats[f"{kind}_from_disk"] += 1
+            self._count(f"{kind}_from_disk")
             return self._read(row["file_path"])
 
         try:
             resp = self.client.get(url)
         except requests.RequestException as e:
             self.state.mark_failed(self.snapshot_id, url, None, repr(e))
-            self.stats[f"{kind}_failed"] += 1
+            self._count(f"{kind}_failed")
             return None
 
         if resp.status_code != 200:
             self.state.mark_failed(self.snapshot_id, url, resp.status_code, f"HTTP {resp.status_code}")
-            self.stats[f"{kind}_failed"] += 1
+            self._count(f"{kind}_failed")
             return None
 
         path = self._save(file_name, resp.content)
         self.state.mark_done(self.snapshot_id, url, resp.status_code, path, resp.url)
-        self.stats[f"{kind}_fetched"] += 1
+        self._count(f"{kind}_fetched")
         return resp.content
 
     # --- discovery ---------------------------------------------------------
@@ -338,13 +429,13 @@ class Fetcher:
                 if have >= wanted:
                     break
                 if self.cfg.skip_featured and card.is_featured:
-                    self.stats["featured_skipped"] += 1
+                    self._count("featured_skipped")
                     continue
                 if card.listing_id in self.seen_before:
                     # Already collected in an earlier run: don't download it
                     # again and don't count it toward the cap. (Its current
                     # price is still recorded later, from this results page.)
-                    self.stats["collected_before_skipped"] += 1
+                    self._count("collected_before_skipped")
                     continue
                 if card.listing_id not in seen_in_walk:
                     seen_in_walk.add(card.listing_id)
@@ -365,13 +456,27 @@ class Fetcher:
 
     # --- listing download ----------------------------------------------------
     def fetch_listings(self) -> None:
+        """Download every queued ad page, several at a time (the bulk of a run:
+        ~7,400 of ~8,000 requests)."""
         todo = self.state.to_fetch(self.snapshot_id, "listing", self.cfg.max_retries)
         log.info("downloading %d listing pages", len(todo))
-        for i, row in enumerate(todo, 1):
+        done = [0]
+        lock = threading.Lock()
+        started = time.monotonic()
+
+        def one(row) -> None:
             listing_id = listing_id_from_url(row["url"])
             self.get_page(row["url"], "listing", f"listings/{listing_id}.html.gz", {})
-            if i % 25 == 0 or i == len(todo):
-                log.info("listings: %d/%d done (%d requests so far)", i, len(todo), self.client.requests_made)
+            with lock:
+                done[0] += 1
+                i = done[0]
+            if i % 100 == 0 or i == len(todo):
+                rate = i / max(time.monotonic() - started, 1e-9)
+                log.info("listings: %d/%d done (%.1f pages/s, %d parallel, %d requests so far)",
+                         i, len(todo), rate, int(getattr(getattr(self.client, "limiter", None), "limit", 1)),
+                         self.client.requests_made)
+
+        run_parallel(todo, one, self.cfg.max_concurrency, "listing")
 
     # --- whole run ---------------------------------------------------------
     # --- new-car prices ----------------------------------------------------
@@ -382,10 +487,13 @@ class Fetcher:
         the used listings, so new and used prices carry the same date.
         """
         makes = list(dict.fromkeys(t.make for t in targets))   # unique, in config order
-        for make in makes:
+
+        def one(make: str) -> None:
             url = f"{self.cfg.base_url}/new-cars/pricelist/{make}"
             if self.get_page(url, "pricelist", f"pricelist/{make}.html.gz", {"make": make}) is None:
                 log.warning("[%s] pricelist page failed; new prices for this brand will be missing", make)
+
+        run_parallel(makes, one, self.cfg.max_concurrency, "pricelist")
         log.info("pricelists: %d brands", len(makes))
 
     def run(self, targets: list[ModelTarget], cap: int, used: bool = True) -> Counter:
@@ -401,9 +509,12 @@ class Fetcher:
         try:
             self.fetch_pricelists(targets)
             if used:
-                for target in targets:
-                    for city in (self.cfg.cities or [None]):
-                        self.discover(target, city, cap)
+                # Models are discovered in parallel. Within one model the
+                # walk stays sequential: each page gives the next page's URL
+                # and the quota count decides when to stop.
+                scopes = [(t, c) for t in targets for c in (self.cfg.cities or [None])]
+                run_parallel(scopes, lambda tc: self.discover(tc[0], tc[1], cap),
+                             self.cfg.max_concurrency, "discovery")
                 self.fetch_listings()
                 self.state.finish_snapshot(self.snapshot_id)
         except BlockedError as e:

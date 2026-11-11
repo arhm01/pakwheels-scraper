@@ -14,12 +14,19 @@ Why this matters:
 
 Why SQLite? It's a single file, ships with Python, needs no server, and
 survives crashes (each commit is atomic).
+
+Threads: the fetcher downloads several pages at once, so StateDB is shared
+between threads. It keeps ONE connection and every method holds a lock
+while it uses it, so statements never interleave. Writes are tiny (one row
+per page) and a run makes ~6 per second, so the lock is never a bottleneck.
 """
 
 from __future__ import annotations
 
+import functools
 import json
 import sqlite3
+import threading
 from datetime import datetime, timezone
 from pathlib import Path
 
@@ -55,6 +62,15 @@ FETCH_STATE_INDEX = "CREATE INDEX IF NOT EXISTS ix_state_kind ON fetch_state (sn
 SCHEMA = SNAPSHOTS_TABLE + FETCH_STATE_TABLE + FETCH_STATE_INDEX
 
 
+def _locked(method):
+    """Run a StateDB method while holding the connection lock."""
+    @functools.wraps(method)
+    def wrapper(self, *args, **kwargs):
+        with self._lock:
+            return method(self, *args, **kwargs)
+    return wrapper
+
+
 def utc_now_iso() -> str:
     return datetime.now(timezone.utc).isoformat(timespec="seconds")
 
@@ -62,7 +78,10 @@ def utc_now_iso() -> str:
 class StateDB:
     def __init__(self, path: Path):
         path.parent.mkdir(parents=True, exist_ok=True)
-        self.conn = sqlite3.connect(path)
+        self._lock = threading.RLock()
+        # check_same_thread=False lets worker threads use this connection;
+        # _locked makes sure only one of them does so at a time.
+        self.conn = sqlite3.connect(path, check_same_thread=False)
         self.conn.row_factory = sqlite3.Row      # rows behave like dicts: row["url"]
         self.conn.executescript(SCHEMA)
         self._migrate()
@@ -93,10 +112,12 @@ class StateDB:
             raise
         self.conn.execute("VACUUM")      # give back the space the old copy used
 
+    @_locked
     def close(self) -> None:
         self.conn.close()
 
     # --- snapshots ---------------------------------------------------------
+    @_locked
     def start_snapshot(self, snapshot_id: str, settings: dict) -> bool:
         """Register a snapshot. Returns False if it already existed (= resuming)."""
         cur = self.conn.execute(
@@ -106,14 +127,17 @@ class StateDB:
         self.conn.commit()
         return cur.rowcount == 1
 
+    @_locked
     def snapshot_info(self, snapshot_id: str) -> sqlite3.Row | None:
         return self.conn.execute("SELECT * FROM snapshots WHERE snapshot_id = ?", (snapshot_id,)).fetchone()
 
+    @_locked
     def latest_unfinished(self) -> sqlite3.Row | None:
         """The most recent snapshot that was started but never finished."""
         return self.conn.execute(
             "SELECT * FROM snapshots WHERE finished_at IS NULL ORDER BY snapshot_id DESC LIMIT 1").fetchone()
 
+    @_locked
     def listing_ids_downloaded(self, exclude_snapshot: str | None = None) -> set[str]:
         """Every listing id already downloaded in any OTHER snapshot.
         Used by only_new_ads so a weekly run skips ads it already has."""
@@ -123,14 +147,17 @@ class StateDB:
             (exclude_snapshot or "",))
         return {r[0] for r in rows if r[0]}
 
+    @_locked
     def finish_snapshot(self, snapshot_id: str) -> None:
         self.conn.execute("UPDATE snapshots SET finished_at = ? WHERE snapshot_id = ?", (utc_now_iso(), snapshot_id))
         self.conn.commit()
 
+    @_locked
     def snapshot_ids(self) -> list[str]:
         return [r[0] for r in self.conn.execute("SELECT snapshot_id FROM snapshots ORDER BY snapshot_id")]
 
     # --- urls --------------------------------------------------------------
+    @_locked
     def add_url(self, snapshot_id: str, url: str, kind: str, meta: dict | None = None) -> bool:
         """Queue a URL. Returns True if it was new, False if already queued."""
         cur = self.conn.execute(
@@ -140,11 +167,13 @@ class StateDB:
         self.conn.commit()
         return cur.rowcount == 1
 
+    @_locked
     def get(self, snapshot_id: str, url: str) -> sqlite3.Row | None:
         return self.conn.execute(
             "SELECT * FROM fetch_state WHERE snapshot_id = ? AND url = ?", (snapshot_id, url)
         ).fetchone()
 
+    @_locked
     def mark_done(self, snapshot_id: str, url: str, http_code: int, file_path: str, final_url: str) -> None:
         self.conn.execute(
             """UPDATE fetch_state
@@ -155,6 +184,7 @@ class StateDB:
         )
         self.conn.commit()
 
+    @_locked
     def mark_failed(self, snapshot_id: str, url: str, http_code: int | None, error: str) -> None:
         self.conn.execute(
             """UPDATE fetch_state
@@ -164,6 +194,7 @@ class StateDB:
         )
         self.conn.commit()
 
+    @_locked
     def to_fetch(self, snapshot_id: str, kind: str, max_attempts: int = 3) -> list[sqlite3.Row]:
         """Rows still needing a download: pending, or failed but not given up on."""
         return self.conn.execute(
@@ -173,6 +204,7 @@ class StateDB:
             (snapshot_id, kind, max_attempts),
         ).fetchall()
 
+    @_locked
     def rows(self, snapshot_id: str | None = None, kind: str | None = None, status: str | None = "done"):
         sql, args = "SELECT * FROM fetch_state WHERE 1=1", []
         for col, val in (("snapshot_id", snapshot_id), ("kind", kind), ("status", status)):
@@ -181,6 +213,7 @@ class StateDB:
                 args.append(val)
         return self.conn.execute(sql + " ORDER BY rowid", args).fetchall()
 
+    @_locked
     def count_listings(self, snapshot_id: str, scope: str, seller_type: str) -> int:
         """How many listings are already queued for one (model[, city], seller) scope.
         Used when resuming, so the per-model cap isn't exceeded."""
@@ -192,6 +225,7 @@ class StateDB:
             (snapshot_id, scope, seller_type),
         ).fetchone()[0]
 
+    @_locked
     def prune_pending(self, snapshot_id: str, keep_scopes: set[str], dry_run: bool = False) -> dict[str, int]:
         """Remove listing rows that were queued but NOT yet downloaded and whose
         scope (model[/city]) is no longer in the config. Used after editing the
@@ -211,6 +245,7 @@ class StateDB:
             self.conn.commit()
         return counts
 
+    @_locked
     def summary(self, snapshot_id: str) -> dict[str, int]:
         """{'search/done': 12, 'listing/pending': 40, ...}"""
         out = {}

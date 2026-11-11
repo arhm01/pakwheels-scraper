@@ -121,27 +121,30 @@ backfill_shortfall: true
 #   equal        -> 50/50 split
 seller_split: proportional
 
-# Random pause between ANY two requests, in seconds. A random range looks less
-# robotic than a fixed interval and spreads load.
-# 1-2 s (avg ~1.5 s, one request at a time) stays at or under ~1 request per
-# second, the usual ceiling for a polite scraper; robots.txt sets no crawl
-# delay. The client also slows itself down automatically if the site shows
-# strain (429 / 5xx / timeouts), see fetch.py. config.py refuses min < 1 s.
-# History: 3-6 s in Phase 1 -> 1.5-3 s -> 1-2 s, to make the 30 x 300 run
-# take ~3.5 h in total instead of ~10 h.
-delay_seconds:
-  min: 1
-  max: 2
-
 http:
+  # Speed. Several requests run at once and the client tunes itself (AIMD,
+  # the idea TCP uses): it starts with `start_concurrency` requests in flight,
+  # allows one more after every `ramp_up_after` clean responses (up to
+  # `max_concurrency`), and halves the number, pausing briefly, on any 429 /
+  # 5xx / timeout. `min_interval_seconds` is a hard floor between ANY two
+  # request starts, so the rate never exceeds ~1/min_interval (~6.7/s here).
+  # PakWheels takes ~1 s to build a page, so overlapping requests is where
+  # the speed comes from. Same settings as the zameen-price-map scraper.
+  # History: one request at a time with a 3-6 s pause (Phase 1) -> 1-2 s
+  # (~0.64 req/s, ~3.5 h per weekly run) -> parallel (2026-11-11).
+  start_concurrency: 4
+  max_concurrency: 8          # config.py refuses more than 16
+  ramp_up_after: 10
+  min_interval_seconds: 0.15  # config.py refuses less than 0.05
   timeout_seconds: 30
   max_retries: 3          # retries for timeouts / 5xx / 429, with growing back-off
   # We identify ourselves honestly. NOTE: PakWheels returns 403 for any
   # User-Agent containing "python-requests" (the library's default), so a
   # custom UA is required, not optional.
   user_agent: "pakwheels-portfolio-scraper/0.1 (personal data-analytics project)"
-  # Stop the whole run after this many 403/429 responses in a row: it means
-  # we are being blocked, and continuing would be rude and pointless.
+  # Stop the whole run after this many block responses in a row (403, 429,
+  # or Cloudflare's "Just a moment" challenge): it means we are being
+  # blocked, and continuing would be rude and pointless.
   max_consecutive_blocks: 3
 
 # Thresholds used by the data-quality report (flag only, never delete).

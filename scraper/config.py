@@ -33,8 +33,10 @@ class Config:
     max_listings_per_model: int
     max_pages_per_search: int
     seller_split: str
-    delay_min: float
-    delay_max: float
+    start_concurrency: int
+    max_concurrency: int
+    ramp_up_after: int
+    min_interval_seconds: float
     timeout_seconds: float
     max_retries: int
     user_agent: str
@@ -76,7 +78,9 @@ def load_config(path: str | Path = PROJECT_ROOT / "config.yaml") -> Config:
         raw = yaml.safe_load(f)  # safe_load never executes code embedded in YAML
 
     models = [ModelTarget(**m) for m in raw["models"]]
-    delay = raw["delay_seconds"]
+    if "delay_seconds" in raw:
+        raise ValueError("config.yaml: `delay_seconds` was replaced by http.start_concurrency / "
+                         "max_concurrency / min_interval_seconds (see config.yaml comments)")
     http = raw["http"]
     paths = raw.get("paths", {})
 
@@ -88,8 +92,10 @@ def load_config(path: str | Path = PROJECT_ROOT / "config.yaml") -> Config:
         max_listings_per_model=int(raw.get("max_listings_per_model", 300)),
         max_pages_per_search=int(raw.get("max_pages_per_search", 20)),
         seller_split=raw.get("seller_split", "proportional"),
-        delay_min=float(delay["min"]),
-        delay_max=float(delay["max"]),
+        start_concurrency=int(http.get("start_concurrency", 4)),
+        max_concurrency=int(http.get("max_concurrency", 8)),
+        ramp_up_after=int(http.get("ramp_up_after", 10)),
+        min_interval_seconds=float(http.get("min_interval_seconds", 0.15)),
         timeout_seconds=float(http.get("timeout_seconds", 30)),
         max_retries=int(http.get("max_retries", 3)),
         user_agent=http["user_agent"],
@@ -112,8 +118,13 @@ def load_config(path: str | Path = PROJECT_ROOT / "config.yaml") -> Config:
 def _validate(cfg: Config) -> None:
     if not cfg.models:
         raise ValueError("config.yaml: `models` must list at least one model")
-    if cfg.delay_min < 1 or cfg.delay_max < cfg.delay_min:
-        raise ValueError("config.yaml: delay must satisfy 1 <= min <= max")
+    if not 1 <= cfg.start_concurrency <= cfg.max_concurrency:
+        raise ValueError("config.yaml: http.start_concurrency must be between 1 and max_concurrency")
+    if cfg.max_concurrency > 16:
+        # A hard ceiling so a typo can't turn the scraper into a flood.
+        raise ValueError("config.yaml: http.max_concurrency above 16 is not allowed")
+    if cfg.min_interval_seconds < 0.05:
+        raise ValueError("config.yaml: http.min_interval_seconds must be at least 0.05")
     if cfg.seller_split not in {"proportional", "private_only", "equal"}:
         raise ValueError("config.yaml: seller_split must be proportional | private_only | equal")
     if cfg.keep_raw_snapshots < 0:
