@@ -1,0 +1,692 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Car Values in Pakistan</title>
+<meta name="description" content="What used and brand-new cars ask on PakWheels: the 'own' premium on new cars, how fast each model loses value, and what else moves the price. Built from 7,000+ ads I scraped myself.">
+<style>
+:root {
+  color-scheme: light;
+  --page: #f9f9f7; --surface: #fcfcfb;
+  --ink: #0b0b0b; --ink-2: #52514e; --muted: #6f6d68;
+  --grid: #e1e0d9; --axis: #c3c2b7; --ring: rgba(11,11,11,0.10);
+  --s1: #2a78d6; --other: #c3c2b7; --wash: rgba(42,120,214,0.10);
+}
+@media (prefers-color-scheme: dark) {
+  :root:where(:not([data-theme="light"])) {
+    color-scheme: dark;
+    --page: #0d0d0d; --surface: #1a1a19;
+    --ink: #f0efec; --ink-2: #c3c2b7; --muted: #9a988f;
+    --grid: #2c2c2a; --axis: #383835; --ring: rgba(255,255,255,0.10);
+    --s1: #3987e5; --other: #4a4a46; --wash: rgba(57,135,229,0.14);
+  }
+}
+:root[data-theme="dark"] {
+  color-scheme: dark;
+  --page: #0d0d0d; --surface: #1a1a19;
+  --ink: #f0efec; --ink-2: #c3c2b7; --muted: #9a988f;
+  --grid: #2c2c2a; --axis: #383835; --ring: rgba(255,255,255,0.10);
+  --s1: #3987e5; --other: #4a4a46; --wash: rgba(57,135,229,0.14);
+}
+* { box-sizing: border-box; }
+body { margin: 0; background: var(--page); color: var(--ink);
+  font: 15px/1.55 system-ui, -apple-system, "Segoe UI", sans-serif; }
+main { max-width: 1080px; margin: 0 auto; padding: 32px 16px 64px; }
+header h1 { font-size: 30px; line-height: 1.2; margin: 0 0 8px; letter-spacing: -0.01em; }
+header p { margin: 0; color: var(--ink-2); max-width: 70ch; font-size: 16px; }
+.meta { font-size: 13px; color: var(--muted); margin-top: 10px; }
+.tiles { display: grid; grid-template-columns: repeat(auto-fit, minmax(210px, 1fr)); gap: 12px; margin: 24px 0 8px; }
+.tile { background: var(--surface); border: 1px solid var(--ring); border-radius: 10px; padding: 14px 16px; }
+.tile .k { font-size: 13px; color: var(--ink-2); }
+.tile .v { font-size: 26px; font-weight: 600; margin-top: 2px; }
+.tile .s { font-size: 13px; color: var(--muted); }
+nav.toc { margin: 20px 0 0; font-size: 14px; display: flex; gap: 6px 18px; flex-wrap: wrap; }
+nav.toc a { color: var(--ink-2); text-decoration: none; border-bottom: 1px solid var(--axis); }
+section { margin-top: 56px; }
+section > h2 { font-size: 22px; margin: 0 0 6px; }
+.answer, .prose p { color: var(--ink-2); margin: 0 0 12px; max-width: 75ch; }
+.prose { margin-top: 16px; }
+.prose h3 { font-size: 16px; margin: 20px 0 6px; }
+.prose ol, .prose ul { color: var(--ink-2); max-width: 75ch; padding-left: 22px; margin: 0 0 12px; }
+.prose li { margin-bottom: 6px; }
+.card { background: var(--surface); border: 1px solid var(--ring); border-radius: 10px; padding: 16px; margin-top: 12px; }
+.card h3 { font-size: 15px; margin: 0; }
+.card .sub { font-size: 13px; color: var(--muted); margin: 2px 0 10px; max-width: 80ch; }
+.row2 { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; }
+@media (max-width: 760px) { .row2 { grid-template-columns: 1fr; } }
+.controls { display: flex; gap: 12px; flex-wrap: wrap; align-items: center; margin: 4px 0 8px; font-size: 14px; }
+select, button { font: inherit; color: var(--ink); background: var(--surface);
+  border: 1px solid var(--axis); border-radius: 6px; padding: 4px 8px; }
+.legend { display: flex; gap: 16px; flex-wrap: wrap; font-size: 13px; color: var(--ink-2); margin: 2px 0 6px; }
+.legend i { display: inline-block; width: 14px; height: 2px; vertical-align: middle; margin-right: 6px; border-radius: 1px; }
+.legend i.dot { width: 10px; height: 10px; border-radius: 50%; }
+svg { display: block; width: 100%; overflow: visible; }
+svg text { fill: var(--muted); font-size: 11px; font-variant-numeric: tabular-nums; }
+svg text.lab { fill: var(--ink-2); font-size: 12px; }
+svg text.val { fill: var(--ink); font-size: 12px; }
+#tip { position: fixed; pointer-events: none; z-index: 10; background: var(--surface); color: var(--ink);
+  border: 1px solid var(--ring); border-radius: 8px; padding: 8px 10px; font-size: 13px;
+  box-shadow: 0 4px 16px rgba(0,0,0,.12); display: none; max-width: 300px; }
+#tip .h { color: var(--muted); font-size: 12px; margin-bottom: 4px; }
+#tip .r { display: flex; align-items: baseline; gap: 8px; }
+#tip .r b { font-variant-numeric: tabular-nums; white-space: nowrap; }
+#tip .r span { color: var(--ink-2); }
+#tip .r i { width: 12px; height: 2px; display: inline-block; flex: none; align-self: center; }
+details { margin-top: 10px; font-size: 13px; }
+summary { cursor: pointer; color: var(--ink-2); }
+table { border-collapse: collapse; width: 100%; font-size: 13px; margin-top: 6px; font-variant-numeric: tabular-nums; }
+th, td { text-align: right; padding: 4px 8px; border-bottom: 1px solid var(--grid); }
+th:first-child, td:first-child { text-align: left; }
+th { color: var(--ink-2); font-weight: 600; }
+.scroll { overflow-x: auto; max-height: 420px; overflow-y: auto; }
+.note { font-size: 13px; color: var(--muted); }
+a { color: var(--s1); }
+.callout { border-left: 3px solid var(--s1); padding: 2px 0 2px 12px; margin: 14px 0; color: var(--ink-2); max-width: 75ch; }
+footer { margin-top: 56px; font-size: 13px; color: var(--muted); border-top: 1px solid var(--grid); padding-top: 16px; }
+.hit { fill: transparent; cursor: default; }
+.hit:hover + .mark, .mark.on { opacity: .8; }
+</style>
+</head>
+<body>
+<main>
+<header>
+  <h1>What is a car really worth in Pakistan?</h1>
+  <p>Brand-new cars resold for more than the factory price, used cars that barely lose value in rupees, and the city you buy in. A data study of the 30 most-listed new-car models in Pakistan, built from used-car ads I scraped from PakWheels.</p>
+  <div class="meta" id="meta"></div>
+  <nav class="toc" aria-label="Sections">
+    <a href="#own">1. The "own" premium</a>
+    <a href="#depreciation">2. Depreciation</a>
+    <a href="#drivers">3. What else moves the price</a>
+    <a href="#market">4. The used market</a>
+    <a href="#method">How this was made</a>
+  </nav>
+</header>
+<div class="tiles" id="tiles"></div>
+
+<section id="own">
+  <h2>1. Is there still "own" money on new cars?</h2>
+  <p class="answer" id="ownAnswer"></p>
+  <div class="card">
+    <h3>Brand-new cars: median asking price above the ex-factory price</h3>
+    <div class="sub" id="ownSub"></div>
+    <div id="ownBars"></div>
+    <details><summary>Table</summary><div class="scroll" id="ownTable"></div></details>
+  </div>
+  <div class="card">
+    <h3>Variant by variant: factory price vs what sellers ask</h3>
+    <div class="sub">Brand-new ads only. Each row is one variant; the gap between the dots is the "own".</div>
+    <div class="controls"><label>Model <select id="ownSel"></select></label></div>
+    <div class="legend"><span><i class="dot" style="background:var(--other)"></i>Ex-factory price</span><span><i class="dot" style="background:var(--s1)"></i>Median asking price (brand-new)</span></div>
+    <div id="ownDumbbell"></div>
+    <div class="scroll" id="ownVarTable"></div>
+  </div>
+  <div class="card">
+    <h3>How much of each model's resale market is brand-new cars?</h3>
+    <div class="sub" id="newShareSub"></div>
+    <div id="newShareBars"></div>
+    <details><summary>Table (all models)</summary><div class="scroll" id="newShareTable"></div></details>
+  </div>
+  <div class="prose">
+    <p class="callout" id="ownCallout"></p>
+  </div>
+</section>
+
+<section id="depreciation">
+  <h2>2. How fast do cars lose value?</h2>
+  <p class="answer" id="depAnswer"></p>
+  <div class="card">
+    <h3>Value retention: asking price as a share of today's new price, by age</h3>
+    <div class="sub">Same variant and generation only: each used ad is divided by what that exact variant costs new today. Median per model year; shaded band = middle half of ads. Ages with fewer than <span class="minn"></span> matched ads are not shown; models need at least four ages.</div>
+    <div class="controls"><label>Highlight model <select id="retSel"></select></label></div>
+    <div class="legend"><span><i style="background:var(--s1)"></i><span id="retLegendName">Selected model</span></span><span><i style="background:var(--other)"></i>Other models</span></div>
+    <div id="retLine"></div>
+    <details><summary>Table</summary><div class="scroll" id="retTable"></div></details>
+  </div>
+  <div class="card">
+    <h3>Value lost per year of age, by model</h3>
+    <div class="sub">Estimated from cars of the same variant, holding mileage constant (regression on up to 10-year-old cars). Whiskers: 95% confidence interval. Shorter bar = holds value better.</div>
+    <div id="lossBars"></div>
+    <details><summary>Table</summary><div class="scroll" id="lossTable"></div></details>
+  </div>
+  <div class="card">
+    <h3>Japanese, Chinese or Korean: who holds value best?</h3>
+    <div class="sub">Value lost per year over the first five years, all models of each origin pooled, same-variant comparison. Five years, because the Chinese brands have only been sold here that long. Whiskers: 95% confidence interval.</div>
+    <div id="originBars"></div>
+  </div>
+  <div class="prose">
+    <h3>Why so slow? Inflation does the work</h3>
+    <p>In markets like the US or UK, a new car commonly loses around a fifth of its value in its first year. Here a one- or two-year-old car often asks close to <em>today's</em> new price. The reason is that new-car prices in Pakistan keep rising, with rupee devaluation, taxes and duties, so a used car is priced against a replacement that keeps getting dearer. Measured in rupees, cars hardly depreciate. Measured against what the owner originally paid, after inflation, they lose much more.</p>
+    <p>That is why every ratio on this page uses <em>today's</em> new price: it answers "what share of a new car's cost does an N-year-old one fetch now?", with both prices in today's money.</p>
+  </div>
+</section>
+
+<section id="drivers">
+  <h2>3. What else moves the price?</h2>
+  <p class="answer" id="drvAnswer"></p>
+  <div class="card">
+    <h3>How far Pakistani cars are driven: odometer reading by age</h3>
+    <div class="sub">Median reading per model year, all 30 models; shaded band = middle half of ads. Placeholder readings such as "1 km" on older cars are excluded.</div>
+    <div id="odoLine"></div>
+    <details><summary>Table</summary><div class="scroll" id="odoTable"></div></details>
+  </div>
+  <div class="row2">
+    <div class="card">
+      <h3>Where it's sold: price vs Lahore</h3>
+      <div class="sub">Same variant, model year and mileage. Registration city held constant. Whiskers: 95% confidence interval.</div>
+      <div id="cityDots"></div>
+    </div>
+    <div class="card">
+      <h3>Where it's registered: price vs Lahore registration</h3>
+      <div class="sub">Same variant, model year and mileage. Selling city held constant. Whiskers: 95% confidence interval.</div>
+      <div id="regDots"></div>
+    </div>
+  </div>
+  <details><summary>Table: city and registration effects</summary><div class="scroll" id="placeTable"></div></details>
+</section>
+
+<section id="market">
+  <h2>4. Which models dominate the used market?</h2>
+  <p class="answer" id="mktAnswer"></p>
+  <div class="card">
+    <h3>Used ads on PakWheels by model</h3>
+    <div class="sub" id="mktSub"></div>
+    <div id="mktBars"></div>
+  </div>
+</section>
+
+<section id="method">
+  <h2>How this was made</h2>
+  <div class="prose">
+    <h3>The data</h3>
+    <p id="methData"></p>
+    <h3>Cleaning rules</h3>
+    <ol>
+      <li><b>Active ads only.</b> Expired and sold ads are dropped.</li>
+      <li><b>Reposts dropped.</b> The same car listed again under a new ad ID is matched on make, model, variant, year, mileage, colour and registration across all scrapes. Only the first ad is kept.</li>
+      <li><b>A usable price.</b> "Call for price" ads and prices outside PKR 0.3M–150M are dropped.</li>
+      <li><b>Junk odometers dropped.</b> Readings above 500,000 km are removed.</li>
+      <li><b>Placeholder odometers ignored.</b> A reading under 100 km on a car older than the current model year (e.g. "1 km" on a 2012 Corolla) is treated as unknown.</li>
+      <li><b>Same-variant matching.</b> New prices are matched by exact variant name, plus three documented aliases for interior-colour trims. Variants no longer sold new are left out of new-price comparisons, never guessed.</li>
+      <li><b>Generation breaks.</b> A trim name can survive a facelift. If a variant's median price jumps more than about 28% from one model year to the next (normal ageing is about 5% a year), the newer years count as a new generation, and older cars are compared only with each other. <span id="methBreaks"></span></li>
+    </ol>
+    <h3>Definitions</h3>
+    <ul>
+      <li><b>Brand-new ("own") ad:</b> <span class="curyear"></span> model year with at most 1,000 km on the clock. <span id="methUnreg"></span></li>
+      <li><b>Own premium:</b> median asking price ÷ ex-factory price of the same variant, minus 1.</li>
+      <li><b>Value retention:</b> asking price ÷ today's ex-factory price of the same variant.</li>
+      <li><b>Value lost per year:</b> from a regression of log price on age and mileage with a separate baseline for every variant, so only cars of the same variant are compared. City and registration effects use the same idea, with a baseline for each variant and model year.</li>
+    </ul>
+    <h3>Limitations</h3>
+    <ul>
+      <li><b>Asking prices, not sale prices.</b> Final prices after bargaining are usually lower, and nobody publishes them.</li>
+      <li><b>One day's snapshot.</b> For the most popular models, the 300 freshest ads cover about one day of activity. Weekly scrapes will turn this into a time series.</li>
+      <li><b>Ex-factory is not the on-road price.</b> The first buyer also pays freight, advance tax and registration. A 1–3% "own" can simply be those costs passed on.</li>
+      <li><b>Paid "featured" ads and many dealer ads are not sampled</b> (featured ads repeat on every results page and would dominate the sample). Dealer and private prices are therefore not compared here.</li>
+      <li><b>Small groups.</b> Some models have only 5–20 brand-new ads. Every chart shows the number of ads, and medians from fewer than <span class="minn"></span> ads are never shown.</li>
+    </ul>
+    <h3>Tools</h3>
+    <p>A Python scraper (requests, BeautifulSoup) that is polite by design: one request at a time, honest user agent, follows robots.txt, slows down when the site does. Then pandas and NumPy for cleaning and the regressions, and plain SVG and JavaScript for this page, with no chart library. Only aggregates are published here, never individual ads or seller details.</p>
+  </div>
+</section>
+
+<footer id="foot"></footer>
+</main>
+<div id="tip" role="status" aria-live="polite"></div>
+
+<script src="data.js"></script>
+<script>
+"use strict";
+const D = window.SITE_DATA;
+const NS = "http://www.w3.org/2000/svg";
+const redraws = [];               // charts re-render on resize (their width is measured)
+
+/* ---------------------------------------------------------------- format */
+const nf0 = new Intl.NumberFormat("en-US", { maximumFractionDigits: 0 });
+const nf1 = new Intl.NumberFormat("en-US", { maximumFractionDigits: 1, minimumFractionDigits: 1 });
+const fmtN = v => nf0.format(v);
+const fmtPct = (v, signed = true) => (signed && v > 0.05 ? "+" : "") + nf1.format(v).replace("-", "−") + "%";
+const fmtTickPct = v => (v > 0 ? "+" : v < 0 ? "−" : "") + nf0.format(Math.abs(v)) + "%";   // axis ticks: whole numbers
+const ageWords = a => (/^(8|11|18)$/.test(String(a)) ? "An " : "A ") + a + "-year-old";
+const fmtPct0 = v => nf0.format(v) + "%";
+function fmtM(v) {               // PKR in millions, e.g. 12.8M
+  const a = Math.abs(v) / 1e6;
+  return (v < 0 ? "−" : "") + (a >= 10 ? nf1.format(a).replace(/\.0$/, "") : a.toFixed(2).replace(/0$/, "")) + "M";
+}
+function fmtPKR(v) {              // PKR 1.25M (12.5 lakh): lakh is how Pakistani buyers talk
+  const lakh = Math.abs(v) / 1e5;
+  return "PKR " + fmtM(v) + " (" + (v < 0 ? "−" : "") + (lakh >= 100 ? nf0.format(lakh) : nf1.format(lakh).replace(/\.0$/, "")) + " lakh)";
+}
+const fmtKm = v => nf0.format(v) + " km";
+const short = s => s.replace("Mercedes-Benz ", "Mercedes ");
+
+/* ---------------------------------------------------------------- dom */
+function svgEl(tag, attrs, parent) {
+  const e = document.createElementNS(NS, tag);
+  for (const k in attrs) e.setAttribute(k, attrs[k]);
+  if (parent) parent.appendChild(e);
+  return e;
+}
+function text(parent, x, y, str, attrs = {}) {
+  const t = svgEl("text", { x, y, ...attrs }, parent);
+  t.textContent = str;                        // labels are data: never innerHTML
+  return t;
+}
+function setText(id, str) { document.getElementById(id).textContent = str; }
+function table(containerId, headers, rows) {
+  const box = document.getElementById(containerId);
+  box.replaceChildren();
+  const t = document.createElement("table");
+  const tr = t.createTHead().insertRow();
+  headers.forEach(h => { const th = document.createElement("th"); th.textContent = h; tr.appendChild(th); });
+  const tb = t.createTBody();
+  rows.forEach(r => { const row = tb.insertRow(); r.forEach(c => { row.insertCell().textContent = c; }); });
+  box.appendChild(t);
+}
+function width(el) { return Math.max(300, el.clientWidth); }
+const measureCtx = document.createElement("canvas").getContext("2d");
+function textW(str, px = 12) {    // label widths are measured, not guessed
+  measureCtx.font = `${px}px system-ui, -apple-system, "Segoe UI", sans-serif`;
+  return measureCtx.measureText(str).width;
+}
+function labelColumn(labels, W, min = 60) {
+  return Math.min(Math.max(min, Math.ceil(Math.max(...labels.map(l => textW(l))) + 14)), Math.round(W * 0.48));
+}
+
+/* ---------------------------------------------------------------- tooltip */
+const tip = document.getElementById("tip");
+function showTip(evt, title, rows) {
+  tip.replaceChildren();
+  const h = document.createElement("div"); h.className = "h"; h.textContent = title; tip.appendChild(h);
+  rows.forEach(([value, label, color]) => {
+    const r = document.createElement("div"); r.className = "r";
+    if (color) { const i = document.createElement("i"); i.style.background = color; r.appendChild(i); }
+    const b = document.createElement("b"); b.textContent = value; r.appendChild(b);
+    if (label) { const s = document.createElement("span"); s.textContent = label; r.appendChild(s); }
+    tip.appendChild(r);
+  });
+  tip.style.display = "block";
+  const pad = 14, w = tip.offsetWidth, hgt = tip.offsetHeight;
+  let x = evt.clientX + pad, y = evt.clientY + pad;
+  if (x + w > window.innerWidth - 8) x = evt.clientX - w - pad;
+  if (y + hgt > window.innerHeight - 8) y = evt.clientY - hgt - pad;
+  tip.style.left = Math.max(8, x) + "px"; tip.style.top = Math.max(8, y) + "px";
+}
+function hideTip() { tip.style.display = "none"; }
+function hover(target, mark, fn) {
+  const on = e => { if (mark) mark.classList.add("on"); fn(e); };
+  const off = () => { if (mark) mark.classList.remove("on"); hideTip(); };
+  target.addEventListener("pointermove", on);
+  target.addEventListener("pointerleave", off);
+  target.setAttribute("tabindex", "0");
+  target.addEventListener("focus", e => {
+    const r = target.getBoundingClientRect();
+    on({ clientX: r.left + r.width / 2, clientY: r.top });
+  });
+  target.addEventListener("blur", off);
+}
+
+/* ---------------------------------------------------------------- scales */
+function niceTicks(lo, hi, count = 5) {
+  const span = hi - lo, step0 = span / count;
+  const mag = Math.pow(10, Math.floor(Math.log10(step0)));
+  const step = [1, 2, 2.5, 5, 10].map(m => m * mag).find(s => span / s <= count) || mag * 10;
+  const out = [];
+  for (let v = Math.ceil(lo / step) * step; v <= hi + 1e-9; v += step) out.push(+v.toFixed(10));
+  return out;
+}
+const lin = (d0, d1, r0, r1) => v => r0 + (v - d0) / (d1 - d0) * (r1 - r0);
+
+/* bar with a 4px rounded data end, square at the baseline */
+function barPath(x0, x1, y, h) {
+  const r = Math.min(4, Math.abs(x1 - x0), h / 2);
+  if (Math.abs(x1 - x0) < 0.5) return "";
+  if (x1 >= x0) return `M${x0},${y}H${x1 - r}Q${x1},${y} ${x1},${y + r}V${y + h - r}Q${x1},${y + h} ${x1 - r},${y + h}H${x0}Z`;
+  return `M${x0},${y}H${x1 + r}Q${x1},${y} ${x1},${y + r}V${y + h - r}Q${x1},${y + h} ${x1 + r},${y + h}H${x0}Z`;
+}
+
+/* ---------------------------------------------------------------- horizontal bars / dots
+   rows: [{label, value, lo?, hi?, tip:[title, rows], baseline?}]                    */
+function hbars(containerId, rows, opt) {
+  const box = document.getElementById(containerId);
+  box.replaceChildren();
+  const W = width(box), narrow = W < 520;
+  const labelW = labelColumn(rows.map(r => r.baseline ? r.label + "  " : r.label), W);
+  const valW = opt.dots ? 8 : 64, rowH = opt.rowH || 26, top = 4, axisH = 24;
+  const H = top + rows.length * rowH + axisH;
+  const svg = svgEl("svg", { viewBox: `0 0 ${W} ${H}`, height: H, role: "img", "aria-label": opt.aria }, box);
+  const ext = rows.flatMap(r => [r.value, r.lo ?? r.value, r.hi ?? r.value]);
+  let lo = Math.min(0, ...ext), hi = Math.max(0, ...ext);
+  if (opt.domain) [lo, hi] = [Math.min(lo, opt.domain[0]), Math.max(hi, opt.domain[1])];
+  const padv = (hi - lo) * 0.04; lo -= lo < 0 ? padv : 0; hi += padv;
+  const x = lin(lo, hi, labelW, W - valW - (lo < 0 && !opt.dots ? 0 : 0));
+  // grid + ticks
+  const ticks = niceTicks(lo, hi, narrow ? 4 : 6);
+  ticks.forEach(t => {
+    svgEl("line", { x1: x(t), x2: x(t), y1: top, y2: H - axisH + 2, stroke: "var(--grid)" }, svg);
+    text(svg, x(t), H - 6, opt.tick(t), { "text-anchor": "middle" });
+  });
+  svgEl("line", { x1: x(0), x2: x(0), y1: top - 2, y2: H - axisH + 2, stroke: "var(--axis)" }, svg);
+  rows.forEach((r, i) => {
+    const y = top + i * rowH, cy = y + rowH / 2;
+    const lab = text(svg, labelW - 8, cy + 4, r.label, { "text-anchor": "end", class: "lab" });
+    if (r.baseline) lab.setAttribute("font-weight", "600");
+    const hit = svgEl("rect", { x: 0, y, width: W, height: rowH, class: "hit" }, svg);
+    let mark;
+    if (opt.dots) {
+      if (r.lo != null && !r.baseline) {
+        svgEl("line", { x1: x(r.lo), x2: x(r.hi), y1: cy, y2: cy, stroke: "var(--ink-2)", "stroke-width": 1 }, svg);
+        [r.lo, r.hi].forEach(v => svgEl("line", { x1: x(v), x2: x(v), y1: cy - 4, y2: cy + 4, stroke: "var(--ink-2)" }, svg));
+      }
+      mark = svgEl("circle", { cx: x(r.value), cy, r: 5, fill: r.baseline ? "var(--surface)" : "var(--s1)",
+        stroke: r.baseline ? "var(--ink-2)" : "var(--surface)", "stroke-width": 2, class: "mark" }, svg);
+    } else {
+      const bh = Math.min(14, rowH - 10);
+      mark = svgEl("path", { d: barPath(x(0), x(r.value), cy - bh / 2, bh), fill: r.color || "var(--s1)", class: "mark" }, svg);
+      if (r.lo != null) {
+        svgEl("line", { x1: x(r.lo), x2: x(r.hi), y1: cy, y2: cy, stroke: "var(--ink-2)", "stroke-width": 1 }, svg);
+        [r.lo, r.hi].forEach(v => svgEl("line", { x1: x(v), x2: x(v), y1: cy - 4, y2: cy + 4, stroke: "var(--ink-2)" }, svg));
+      }
+      // Value label after the bar end, or for a negative bar to the right of
+      // the zero line, so it never runs into the row label on the left.
+      const end = Math.max(x(Math.max(r.value, 0)), r.hi != null ? x(r.hi) : 0) + 6;
+      text(svg, end, cy + 4, opt.val(r.value), { "text-anchor": "start", class: "val" });
+    }
+    svg.insertBefore(hit, mark);            // hit sits under the mark, catches the whole row
+    if (r.tip) hover(hit, mark, e => showTip(e, r.tip[0], r.tip[1]));
+  });
+}
+
+/* ---------------------------------------------------------------- line chart with crosshair
+   series: [{name, pts:[{x,y,lo?,hi?,n?}], focus:bool}]                                        */
+function lineChart(containerId, series, opt) {
+  const box = document.getElementById(containerId);
+  box.replaceChildren();
+  const W = width(box), H = opt.height || 300, m = { t: 12, r: 16, b: 34, l: opt.left || 52 };
+  const svg = svgEl("svg", { viewBox: `0 0 ${W} ${H}`, height: H, role: "img", "aria-label": opt.aria }, box);
+  const x = lin(opt.x[0], opt.x[1], m.l, W - m.r), y = lin(opt.y[0], opt.y[1], H - m.b, m.t);
+  niceTicks(opt.y[0], opt.y[1], 5).forEach(t => {
+    svgEl("line", { x1: m.l, x2: W - m.r, y1: y(t), y2: y(t), stroke: "var(--grid)" }, svg);
+    text(svg, m.l - 6, y(t) + 4, opt.yTick(t), { "text-anchor": "end" });
+  });
+  for (let t = opt.x[0]; t <= opt.x[1]; t += opt.xStep || 1)
+    text(svg, x(t), H - m.b + 16, String(t), { "text-anchor": "middle" });
+  text(svg, (m.l + W - m.r) / 2, H - 4, opt.xLabel, { "text-anchor": "middle" });
+  svgEl("line", { x1: m.l, x2: W - m.r, y1: H - m.b, y2: H - m.b, stroke: "var(--axis)" }, svg);
+  if (opt.ref) {
+    svgEl("line", { x1: m.l, x2: W - m.r, y1: y(opt.ref.y), y2: y(opt.ref.y), stroke: "var(--ink-2)", "stroke-width": 1 }, svg);
+    text(svg, W - m.r, y(opt.ref.y) - 6, opt.ref.label, { "text-anchor": "end", class: "lab" });
+  }
+  const path = pts => pts.map((p, i) => (i ? "L" : "M") + x(p.x) + "," + y(p.y)).join("");
+  // context lines first, focus line on top
+  series.filter(s => !s.focus).forEach(s =>
+    svgEl("path", { d: path(s.pts), fill: "none", stroke: "var(--other)", "stroke-width": 1.5, "stroke-linejoin": "round", "stroke-linecap": "round" }, svg));
+  const f = series.find(s => s.focus);
+  if (f) {
+    if (f.pts[0].lo != null) {
+      const band = f.pts.map((p, i) => (i ? "L" : "M") + x(p.x) + "," + y(p.hi)).join("") +
+        f.pts.slice().reverse().map(p => "L" + x(p.x) + "," + y(p.lo)).join("") + "Z";
+      svgEl("path", { d: band, fill: "var(--wash)" }, svg);
+    }
+    svgEl("path", { d: path(f.pts), fill: "none", stroke: "var(--s1)", "stroke-width": 2, "stroke-linejoin": "round", "stroke-linecap": "round" }, svg);
+    f.pts.forEach(p => svgEl("circle", { cx: x(p.x), cy: y(p.y), r: 4, fill: "var(--s1)", stroke: "var(--surface)", "stroke-width": 2 }, svg));
+    const last = f.pts[f.pts.length - 1];
+    if (opt.endLabel) text(svg, Math.min(x(last.x) + 8, W - m.r), y(last.y) + 4, opt.endLabel(last),
+      { class: "val", "text-anchor": x(last.x) + 60 > W ? "end" : "start", dy: x(last.x) + 60 > W ? -10 : 0 });
+    // crosshair: snaps to the nearest age that has a point
+    const cross = svgEl("line", { y1: m.t, y2: H - m.b, stroke: "var(--axis)", visibility: "hidden" }, svg);
+    const hitR = svgEl("rect", { x: m.l, y: m.t, width: W - m.l - m.r, height: H - m.t - m.b, fill: "transparent" }, svg);
+    hitR.addEventListener("pointermove", e => {
+      const pt = svg.createSVGPoint(); pt.x = e.clientX; pt.y = e.clientY;
+      const px = pt.matrixTransform(svg.getScreenCTM().inverse()).x;
+      const near = f.pts.reduce((a, b) => Math.abs(x(b.x) - px) < Math.abs(x(a.x) - px) ? b : a);
+      cross.setAttribute("x1", x(near.x)); cross.setAttribute("x2", x(near.x)); cross.setAttribute("visibility", "visible");
+      showTip(e, opt.tipTitle(near), opt.tipRows(near));
+    });
+    hitR.addEventListener("pointerleave", () => { cross.setAttribute("visibility", "hidden"); hideTip(); });
+  }
+}
+
+/* ---------------------------------------------------------------- dumbbell: factory vs asking */
+function dumbbell(containerId, variants) {
+  const box = document.getElementById(containerId);
+  box.replaceChildren();
+  const W = width(box), narrow = W < 520, rowH = 30, top = 6, axisH = 24;
+  const labelW = labelColumn(variants.map(v => `${v.variant} (${v.n})`), W);
+  const H = top + variants.length * rowH + axisH;
+  const svg = svgEl("svg", { viewBox: `0 0 ${W} ${H}`, height: H, role: "img", "aria-label": "Ex-factory vs median asking price by variant" }, box);
+  const vals = variants.flatMap(v => [v.new_price, v.median_ask]);
+  let lo = Math.min(...vals), hi = Math.max(...vals);
+  const pad = Math.max((hi - lo) * 0.15, hi * 0.03); lo -= pad; hi += pad;
+  const x = lin(lo, hi, labelW, W - 18);
+  niceTicks(lo, hi, narrow ? 3 : 5).forEach(t => {
+    svgEl("line", { x1: x(t), x2: x(t), y1: top, y2: H - axisH + 2, stroke: "var(--grid)" }, svg);
+    text(svg, x(t), H - 6, fmtM(t), { "text-anchor": "middle" });
+  });
+  variants.forEach((v, i) => {
+    const cy = top + i * rowH + rowH / 2;
+    text(svg, labelW - 10, cy + 4, `${v.variant} (${v.n})`, { "text-anchor": "end", class: "lab" });
+    const hit = svgEl("rect", { x: 0, y: cy - rowH / 2, width: W, height: rowH, class: "hit" }, svg);
+    svgEl("line", { x1: x(v.new_price), x2: x(v.median_ask), y1: cy, y2: cy, stroke: "var(--ink-2)", "stroke-width": 1 }, svg);
+    svgEl("circle", { cx: x(v.new_price), cy, r: 5, fill: "var(--other)", stroke: "var(--surface)", "stroke-width": 2 }, svg);
+    const mk = svgEl("circle", { cx: x(v.median_ask), cy, r: 5, fill: "var(--s1)", stroke: "var(--surface)", "stroke-width": 2, class: "mark" }, svg);
+    hover(hit, mk, e => showTip(e, v.variant, [
+      [fmtPct(v.premium_pct), "premium over ex-factory"],
+      [fmtPKR(v.median_ask), "median asking", "var(--s1)"],
+      [fmtPKR(v.new_price), "ex-factory", "var(--other)"],
+      [String(v.n), v.n === 1 ? "brand-new ad" : "brand-new ads"]]));
+  });
+}
+
+/* ================================================================= render */
+const M = D.meta, own = D.own, dep = D.depreciation, odo = D.odometer;
+document.querySelectorAll(".minn").forEach(e => e.textContent = M.min_n);
+document.querySelectorAll(".curyear").forEach(e => e.textContent = M.current_model_year);
+
+setText("meta", `Asking prices on PakWheels, ${M.snapshot_date} · ${fmtN(M.rows_used)} ads after cleaning (of ${fmtN(M.rows_total)} scraped) · ${M.models} models · ${M.new_variants} new-car variants with ex-factory prices`);
+
+/* tiles */
+(function tiles() {
+  const top = own.models[0];
+  const items = [
+    ["Brand-new cars asking above factory price", fmtPct0(own.share_above_pct), `median premium ${fmtPct(own.overall_premium_pct)} across ${fmtN(own.n_ads)} ads`],
+    [`Biggest "own": ${top.model}`, fmtPct(top.premium_pct), `about ${fmtPKR(top.premium_pkr)} over ex-factory`],
+    ["Value lost per year, typical model", nf1.format(dep.median_loss_per_year_pct) + "%", "same variant and mileage, in today's rupees"],
+    ["Typical driving", fmtN(Math.round(odo.median_km_per_year / 500) * 500) + " km", "per year (median odometer ÷ age)"],
+  ];
+  const box = document.getElementById("tiles");
+  items.forEach(([k, v, s]) => {
+    const t = document.createElement("div"); t.className = "tile";
+    [["k", k], ["v", v], ["s", s]].forEach(([c, str]) => { const d = document.createElement("div"); d.className = c; d.textContent = str; t.appendChild(d); });
+    box.appendChild(t);
+  });
+})();
+
+/* ---------- 1. own */
+(function ownSection() {
+  const ms = own.models, top = ms[0];
+  const small = ms.filter(m => m.premium_pct < 3).length;
+  const below = ms.filter(m => m.premium_pct < 0).map(m => m.model);
+  const everyAbove = ms.filter(m => m.share_above_pct >= 99.5).map(m => m.model);
+  setText("ownAnswer",
+    `Yes, but it is modest for most models. Across ${fmtN(own.n_ads)} brand-new ads (${M.current_model_year} models with at most ${fmtN(M.own_max_km)} km), ` +
+    `the median seller asks ${fmtPct(own.overall_premium_pct)} over the ex-factory price, and ${fmtPct0(own.share_above_pct)} ask more than the factory does. ` +
+    `${top.model} stands out at ${fmtPct(top.premium_pct)}, about ${fmtPKR(top.premium_pkr)} per car` +
+    (everyAbove.includes(top.model) ? `, and every one of its brand-new ads asks above factory. ` : ". ") +
+    `${small} of the ${ms.length} models carry less than 3%, small enough that it may simply pass on the freight and taxes the first buyer already paid` +
+    (below.length ? `, and ${below.join(" and ")} brand-new ads ask slightly less than factory.` : "."));
+  setText("ownSub", `Median of brand-new ads per model; whiskers show the middle half of ads (25th–75th percentile). Number of ads in brackets. Models with fewer than ${M.min_n} brand-new ads are left out.`);
+  const rows = ms.map(m => ({
+    label: `${short(m.model)} (${m.n})`, value: m.premium_pct, lo: m.p25_pct, hi: m.p75_pct,
+    tip: [m.model, [[fmtPct(m.premium_pct), "median premium"], [fmtPKR(m.premium_pkr), "median premium in rupees"],
+      [fmtPct0(m.share_above_pct), "of ads ask above factory"], [fmtPct0(m.unregistered_pct), "still unregistered"],
+      [`${fmtPct(m.p25_pct)} to ${fmtPct(m.p75_pct)}`, "middle half of ads"], [String(m.n), "brand-new ads"]]],
+  }));
+  const draw1 = () => hbars("ownBars", rows, { tick: fmtTickPct, val: v => fmtPct(v), aria: "Own premium by model" });
+  draw1(); redraws.push(draw1);
+  table("ownTable", ["Model", "Brand-new ads", "Median premium", "Middle half", "Premium (PKR)", "Ask above factory", "Unregistered"],
+    ms.map(m => [m.model, m.n, fmtPct(m.premium_pct), `${fmtPct(m.p25_pct)} to ${fmtPct(m.p75_pct)}`, fmtM(m.premium_pkr), fmtPct0(m.share_above_pct), fmtPct0(m.unregistered_pct)]));
+
+  // variant detail
+  const sel = document.getElementById("ownSel");
+  ms.forEach(m => { const o = document.createElement("option"); o.value = m.model; o.textContent = m.model; sel.appendChild(o); });
+  const drawVar = () => {
+    const m = ms.find(x => x.model === sel.value);
+    dumbbell("ownDumbbell", m.variants);
+    table("ownVarTable", ["Variant", "Ex-factory", "Median asking", "Premium", "Ads"],
+      m.variants.map(v => [v.variant, fmtPKR(v.new_price), fmtPKR(v.median_ask), fmtPct(v.premium_pct), v.n]));
+  };
+  sel.addEventListener("change", drawVar); drawVar(); redraws.push(drawVar);
+
+  // share of ads that are brand-new
+  const sh = own.zero_meter_share;
+  const topShare = sh.slice(0, 12);
+  setText("newShareSub", `Share of each model's ads (in our sample) that are ${M.current_model_year} cars with at most ${fmtN(M.own_max_km)} km. Top 12 of 30 models.`);
+  const draw2 = () => hbars("newShareBars", topShare.map(s => ({
+    label: short(s.model), value: s.new_share_pct,
+    tip: [s.model, [[fmtPct0(s.new_share_pct), "of ads are brand-new cars"], [`${s.n_new} of ${s.n}`, "ads"]]],
+  })), { tick: v => fmtPct0(v), val: v => fmtPct0(v), domain: [0, 100], aria: "Share of ads that are brand-new cars" });
+  draw2(); redraws.push(draw2);
+  table("newShareTable", ["Model", "Brand-new ads", "All ads", "Share"], sh.map(s => [s.model, s.n_new, s.n, fmtPct(s.new_share_pct, false)]));
+  const t3 = sh.slice(0, 3);
+  setText("ownCallout",
+    `The newest Chinese launches are where the resale action is: ${t3.map(s => `${fmtPct0(s.new_share_pct)} of ${s.model} ads`).join(", ")} are for unused cars. ` +
+    `When almost every car for sale has never been driven, many buyers are probably reselling on delivery: booking early and selling to someone who doesn't want to wait. ` +
+    `For the established Toyota, Honda and Suzuki models the share is in single digits.`);
+})();
+
+/* ---------- 2. depreciation */
+(function depSection() {
+  const curves = D.retention;
+  const sel = document.getElementById("retSel");
+  curves.forEach(c => { const o = document.createElement("option"); o.value = c.model; o.textContent = c.model; sel.appendChild(o); });
+  sel.value = curves.some(c => c.model === "Toyota Fortuner") ? "Toyota Fortuner" : curves[0].model;
+  const allY = curves.flatMap(c => c.points.flatMap(p => [p.p25_pct, p.p75_pct]));
+  const yLo = Math.floor(Math.min(...allY) / 10) * 10, yHi = Math.ceil(Math.max(...allY) / 10) * 10;
+  const draw = () => {
+    const focus = sel.value;
+    setText("retLegendName", focus);
+    lineChart("retLine", curves.map(c => ({
+      name: c.model, focus: c.model === focus,
+      pts: c.points.map(p => ({ x: p.age, y: p.median_pct, lo: p.p25_pct, hi: p.p75_pct, n: p.n })),
+    })), {
+      x: [0, 10], y: [yLo, yHi], yTick: v => v + "%", xLabel: "Age in years (0 = current model year)",
+      ref: { y: 100, label: "today's new price" }, aria: "Value retention curves",
+      endLabel: p => `${nf0.format(p.y)}% at ${p.x} yrs`,
+      tipTitle: p => `${focus}, ${p.x === 0 ? "current model year" : p.x + (p.x === 1 ? " year old" : " years old")}`,
+      tipRows: p => [[nf0.format(p.y) + "%", "of today's new price (median)", "var(--s1)"],
+        [`${nf0.format(p.lo)}–${nf0.format(p.hi)}%`, "middle half of ads"], [String(p.n), "ads"]],
+    });
+  };
+  sel.addEventListener("change", draw); draw(); redraws.push(draw);
+  const ages = [...new Set(curves.flatMap(c => c.points.map(p => p.age)))].sort((a, b) => a - b);
+  table("retTable", ["Model", ...ages.map(a => a + " yr")], curves.map(c => [c.model,
+    ...ages.map(a => { const p = c.points.find(q => q.age === a); return p ? nf0.format(p.median_pct) + "%" : ""; })]));
+
+  const ms = dep.models;
+  const draw2 = () => hbars("lossBars", ms.map(m => ({
+    label: short(m.model), value: m.loss_per_year_pct, lo: m.ci_low, hi: m.ci_high,
+    tip: [m.model, [[nf1.format(m.loss_per_year_pct) + "%", "value lost per year"],
+      [`${nf1.format(m.ci_low)}–${nf1.format(m.ci_high)}%`, "95% confidence interval"],
+      [fmtPct(m.per_10k_km_pct), "per extra 10,000 km"], [`${m.age_min}–${m.age_max} yrs`, "ages covered"], [String(m.n), "ads"]]],
+  })), { tick: v => v + "%", val: v => nf1.format(v) + "%", rowH: 24, aria: "Value lost per year by model" });
+  draw2(); redraws.push(draw2);
+  table("lossTable", ["Model", "Origin", "Lost / year", "95% CI", "Per 10,000 km", "Ages", "Ads"],
+    ms.map(m => [m.model, m.origin, nf1.format(m.loss_per_year_pct) + "%", `${nf1.format(m.ci_low)}–${nf1.format(m.ci_high)}%`, fmtPct(m.per_10k_km_pct), `${m.age_min}–${m.age_max}`, m.n]));
+
+  const og = dep.origins;
+  const draw3 = () => hbars("originBars", og.map(o => ({
+    label: o.origin, value: o.loss_per_year_pct, lo: o.ci_low, hi: o.ci_high,
+    tip: [`${o.origin} brands`, [[nf1.format(o.loss_per_year_pct) + "%", "value lost per year (first 5 years)"],
+      [`${nf1.format(o.ci_low)}–${nf1.format(o.ci_high)}%`, "95% confidence interval"], [String(o.models), "models"], [fmtN(o.n), "ads"]]],
+  })), { tick: v => v + "%", val: v => nf1.format(v) + "%", rowH: 34, aria: "Value lost per year by brand origin" });
+  draw3(); redraws.push(draw3);
+
+  // Range quoted in the text: only estimates that are reasonably precise
+  // (95% CI narrower than 3 percentage points), so a noisy one can't headline.
+  const precise = ms.filter(m => m.ci_high - m.ci_low < 3);
+  const best = precise[0], worst = precise[precise.length - 1], fort = curves.find(c => c.model === "Toyota Fortuner");
+  const fortOld = fort ? fort.points[fort.points.length - 1] : null;
+  const jp = og.find(o => o.origin === "Japanese"), cn = og.find(o => o.origin === "Chinese"), kr = og.find(o => o.origin === "Korean");
+  setText("depAnswer",
+    `Slowly, in rupees. Comparing cars of the same variant with the same mileage, a typical model loses only ${nf1.format(dep.median_loss_per_year_pct)}% of its value per year of age, ` +
+    `from ${nf1.format(best.loss_per_year_pct)}% (${best.model}) to ${nf1.format(worst.loss_per_year_pct)}% (${worst.model}). ` +
+    (fortOld ? `${ageWords(fortOld.age)} Toyota Fortuner still asks about ${nf0.format(fortOld.median_pct)}% of what a new one costs today. ` : "") +
+    (jp && cn && kr ? `Japanese brands hold value best (${nf1.format(jp.loss_per_year_pct)}% a year over the first five years), ahead of Chinese (${nf1.format(cn.loss_per_year_pct)}%) and Korean (${nf1.format(kr.loss_per_year_pct)}%) brands.` : ""));
+})();
+
+/* ---------- 3. drivers */
+(function drivers() {
+  const pts = odo.points;
+  const yHi = Math.ceil(Math.max(...pts.map(p => p.p75_km)) / 50000) * 50000;
+  const draw = () => lineChart("odoLine", [{ name: "Median odometer", focus: true,
+    pts: pts.map(p => ({ x: p.age, y: p.median_km, lo: p.p25_km, hi: p.p75_km, n: p.n })) }], {
+    x: [1, 15], y: [0, yHi], left: 58, yTick: v => v >= 1000 ? nf0.format(v / 1000) + "K" : String(v),
+    xLabel: "Age in years", aria: "Odometer reading by age", xStep: narrowStep(),
+    endLabel: p => fmtKm(Math.round(p.y / 1000) * 1000),
+    tipTitle: p => `${p.x} ${p.x === 1 ? "year" : "years"} old`,
+    tipRows: p => [[fmtKm(p.y), "median reading", "var(--s1)"], [`${fmtN(p.lo)}–${fmtN(p.hi)} km`, "middle half"], [fmtN(p.n), "ads"]],
+  });
+  draw(); redraws.push(draw);
+  table("odoTable", ["Age", "Median km", "25th pct", "75th pct", "Ads"], pts.map(p => [p.age, fmtN(p.median_km), fmtN(p.p25_km), fmtN(p.p75_km), p.n]));
+
+  const P = D.place;
+  const dotRows = list => list.map(r => ({
+    label: r.baseline ? `${r.name} (baseline)` : r.name, value: r.pct, lo: r.ci_low, hi: r.ci_high, baseline: r.baseline,
+    tip: [r.name, r.baseline ? [["0%", "baseline"], [fmtN(r.n), "ads"]] :
+      [[fmtPct(r.pct), "vs Lahore"], [`${fmtPct(r.ci_low)} to ${fmtPct(r.ci_high)}`, "95% confidence interval"], [fmtN(r.n), "ads"]]],
+  }));
+  const opts = a => ({ dots: true, tick: fmtTickPct, aria: a, rowH: 30 });
+  const draw2 = () => { hbars("cityDots", dotRows(P.selling_city), opts("Price by selling city")); hbars("regDots", dotRows(P.registration), opts("Price by registration city")); };
+  draw2(); redraws.push(draw2);
+  table("placeTable", ["Effect", "Place", "vs Lahore", "95% CI", "Ads"], [
+    ...P.selling_city.map(r => ["Selling city", r.name, r.baseline ? "baseline" : fmtPct(r.pct), r.baseline ? "" : `${fmtPct(r.ci_low)} to ${fmtPct(r.ci_high)}`, fmtN(r.n)]),
+    ...P.registration.map(r => ["Registration", r.name, r.baseline ? "baseline" : fmtPct(r.pct), r.baseline ? "" : `${fmtPct(r.ci_low)} to ${fmtPct(r.ci_high)}`, fmtN(r.n)])]);
+
+  const reg = Object.fromEntries(P.registration.map(r => [r.name, r]));
+  const city = Object.fromEntries(P.selling_city.map(r => [r.name, r]));
+  const north = ["Islamabad", "Rawalpindi", "Peshawar"].filter(c => city[c] && city[c].ci_low > 0);
+  setText("drvAnswer",
+    `Mileage matters less than you'd think: within the same variant and age, each extra 10,000 km lowers the asking price by only about ${nf1.format(Math.abs(dep.median_per_10k_km_pct))}% for the typical model, ` +
+    `and the typical car is driven about ${fmtN(Math.round(odo.median_km_per_year / 500) * 500)} km a year. Place matters more. ` +
+    (north.length ? `The same car asks ${north.map(c => `${fmtPct(city[c].pct)} in ${c}`).join(", ")} compared with Lahore, while Karachi prices match Lahore's. ` : "") +
+    (reg.Sindh && reg.Karachi ? `Registration counts too: Karachi- and Sindh-registered cars ask about ${nf0.format(Math.abs((reg.Karachi.pct + reg.Sindh.pct) / 2))}% less than Lahore-registered ones, ` +
+      `while Islamabad registration, often said to carry a premium, prices about the same as Lahore's (${fmtPct(reg.Islamabad.pct)}, within the margin of error).` : ""));
+})();
+
+/* ---------- 4. market */
+(function market() {
+  const mk = D.market.slice().sort((a, b) => b.listings - a.listings);
+  const total = mk.reduce((s, m) => s + m.listings, 0);
+  const top4 = mk.slice(0, 4), top4n = top4.reduce((s, m) => s + m.listings, 0);
+  const byOrigin = {};
+  mk.forEach(m => { byOrigin[m.origin] = (byOrigin[m.origin] || 0) + m.listings; });
+  setText("mktAnswer",
+    `Four models make up ${fmtPct0(top4n / total * 100)} of the ${fmtN(total)} used ads for these 30 models: ${top4.map(m => m.model).join(", ")}. ` +
+    `Japanese brands account for ${fmtPct0(byOrigin.Japanese / total * 100)} of ads. Chinese brands, which dominate recent launches, have ${fmtPct0((byOrigin.Chinese || 0) / total * 100)}: most have been on sale here for only a few years.`);
+  setText("mktSub", `All active used ads per model on PakWheels on ${M.snapshot_date} (private and dealer, including featured), from the site's own counts.`);
+  const draw = () => hbars("mktBars", mk.map(m => ({
+    label: short(m.model), value: m.listings,
+    tip: [m.model, [[fmtN(m.listings), "used ads"], [fmtPct(m.listings / total * 100, false), "of these 30 models"], [m.origin, "brand origin"]]],
+  })), { tick: v => v >= 1000 ? nf0.format(v / 1000) + "K" : String(v), val: v => fmtN(v), rowH: 22, aria: "Used ads by model" });
+  draw(); redraws.push(draw);
+})();
+
+/* ---------- method + footer */
+setText("methData",
+  `${fmtN(M.rows_total)} used-car ads for the 30 most-listed models that are still sold new in Pakistan, scraped from PakWheels on ${M.snapshot_date} with a scraper I wrote in Python, ` +
+  `plus PakWheels' official new-car price list (${M.new_variants} variants with ex-factory prices) from the same day. Up to 300 of the freshest regular ads per model; ` +
+  `${fmtN(M.variant_matched)} ads could be matched to a variant still sold new. A weekly scheduled run adds new ads over time.`);
+const br = M.generation_breaks.filter(b => b.year >= M.current_model_year - 10);
+setText("methBreaks", br.length ? "Found in the last ten model years: " + br.map(b =>
+  `${b.model} "${b.variant}" from ${b.year} (median price +${nf0.format(b.jump_pct)}% over ${b.from_year})`).join("; ") + "." : "");
+setText("methUnreg", `${fmtPct0(own.unregistered_pct)} of these are still unregistered.`);
+setText("foot", `Data: PakWheels.com asking prices and new-car price list, ${M.snapshot_date}. Figures updated ${M.generated}. Asking prices are not sale prices; see "How this was made".`);
+
+/* ---------- responsive redraw */
+function narrowStep() { return window.innerWidth < 520 ? 2 : 1; }
+let rt;
+window.addEventListener("resize", () => { clearTimeout(rt); rt = setTimeout(() => redraws.forEach(f => f()), 150); });
+</script>
+</body>
+</html>
