@@ -101,6 +101,11 @@ def test_choose_snapshot(cfg):
     now = datetime(2026, 11, 8, 22, 0, tzinfo=timezone.utc)
     assert choose_snapshot(cfg, state, now) == ("20261108T220000Z", False)       # nothing yet
     state.start_snapshot("20261108T100000Z", {})                                  # unfinished, 12 h old
+    # start_snapshot stamps the real clock; pin it to the fixture's timeline so
+    # the test doesn't depend on the day it runs.
+    state.conn.execute("UPDATE snapshots SET started_at = ? WHERE snapshot_id = ?",
+                       ("2026-11-08T10:00:00+00:00", "20261108T100000Z"))
+    state.conn.commit()
     assert choose_snapshot(cfg, state, now) == ("20261108T100000Z", True)
     later = now + timedelta(days=7)                                               # a week later: too old
     assert choose_snapshot(cfg, state, later) == ("20261115T220000Z", False)

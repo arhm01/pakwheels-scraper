@@ -67,6 +67,10 @@ ORIGIN = {  # brand -> where the brand is from (MG and the Chery/GWM brands are 
 def load() -> tuple[pd.DataFrame, pd.DataFrame, dict]:
     listings = pd.read_parquet(PROCESSED / "listings.parquet")
     new = pd.read_parquet(PROCESSED / "new_prices.parquet").query("in_config")
+    # Every weekly run re-reads the official price list, so new_prices has one
+    # row per variant per snapshot. Use only the newest list (today's price);
+    # merging all of them would duplicate each ad once per snapshot.
+    new = new[new["snapshot_id"] == new["snapshot_id"].max()]
     stats = {"rows_total": len(listings)}
 
     df = listings[listings["is_active"].fillna(False)]                                   # R1
@@ -293,12 +297,24 @@ def market(df: pd.DataFrame) -> list[dict]:
 
 # --------------------------------------------------------------------------- main
 
+def date_span(first, last) -> str:
+    """'8 November 2026', or '8–14 November 2026' once weekly runs have added
+    newer ads (with_new_ads keeps every ad from the snapshot that first saw it)."""
+    if first.date() == last.date():
+        return first.strftime("%-d %B %Y")
+    if (first.year, first.month) == (last.year, last.month):
+        return f"{first:%-d}–{last:%-d %B %Y}"
+    if first.year == last.year:
+        return f"{first:%-d %B} – {last:%-d %B %Y}"
+    return f"{first:%-d %B %Y} – {last:%-d %B %Y}"
+
+
 def main() -> None:
     df, new, stats = load()
     year = stats["current_year"]
     data = {
         "meta": {
-            "snapshot_date": df["scraped_at"].min().strftime("%-d %B %Y"),
+            "snapshot_date": date_span(df["scraped_at"].min(), df["scraped_at"].max()),
             "generated": datetime.now().strftime("%-d %B %Y"),
             "current_model_year": year, "own_max_km": OWN_MAX_KM, "min_n": MIN_N,
             "models": int(df["search_label"].nunique()), "new_variants": int(len(new)), **stats,
